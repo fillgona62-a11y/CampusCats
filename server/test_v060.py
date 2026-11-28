@@ -16,6 +16,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 from unittest import mock
+from xml.etree import ElementTree
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -390,11 +391,13 @@ class V060UpgradeTests(unittest.TestCase):
             })
             self.assertEqual(code, 401)
 
-            # /api/app/version reflects v0.6.3 (version_code=10)
+            # Android update metadata must follow the packaged manifest.
             v_code, v_res, _ = self._call(application, "/api/app/version")
             self.assertEqual(v_code, 200)
-            self.assertEqual(v_res["version_code"], 10)
-            self.assertEqual(v_res["version_name"], "0.6.3")
+            manifest = ElementTree.parse(SERVER_DIR.parent / "mobile" / "android" / "AndroidManifest.xml").getroot()
+            android = "{http://schemas.android.com/apk/res/android}"
+            self.assertEqual(v_res["version_code"], int(manifest.attrib[android + "versionCode"]))
+            self.assertEqual(v_res["version_name"], manifest.attrib[android + "versionName"])
 
         # When CAMPUS_ADMIN_EMAIL & CAMPUS_ADMIN_PASSWORD are provided via env, reviewer account is provisioned
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {

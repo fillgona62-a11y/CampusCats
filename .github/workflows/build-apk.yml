@@ -78,19 +78,26 @@ jobs:
           KS_ALIAS="${ANDROID_KEY_ALIAS:-pilot}"
           KS_PASS="${ANDROID_KEYSTORE_PASSWORD:-android}"
           KEY_PASS="${ANDROID_KEY_PASSWORD:-$KS_PASS}"
-          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEY"
-          else
-            keytool -genkeypair -keystore "$KEY" -storetype JKS \
-              -storepass "$KS_PASS" -keypass "$KEY_PASS" -alias "$KS_ALIAS" \
-              -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=Campus Cats Release"
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "::error::Configure ANDROID_KEYSTORE_BASE64 with the existing release signing key."
+            exit 1
           fi
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEY"
 
           mkdir -p dist
           "$BT/apksigner" sign --v4-signing-enabled false --ks "$KEY" \
             --ks-key-alias "$KS_ALIAS" --ks-pass "pass:$KS_PASS" --key-pass "pass:$KEY_PASS" \
             --out dist/CampusCats-Android.apk "$WORK/aligned.apk"
           "$BT/apksigner" verify --verbose dist/CampusCats-Android.apk
+          signer_digest() {
+            "$BT/apksigner" verify --print-certs "$1" | awk -F ': ' '/certificate SHA-256 digest:/ {print $2}'
+          }
+          previous_signer=$(signer_digest downloads/CampusCats-Android.apk)
+          candidate_signer=$(signer_digest dist/CampusCats-Android.apk)
+          if [ -z "$previous_signer" ] || [ "$previous_signer" != "$candidate_signer" ]; then
+            echo "::error::APK signing certificate differs from the published release."
+            exit 1
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

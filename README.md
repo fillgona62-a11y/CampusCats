@@ -1,4 +1,4 @@
-# 琴园有猫 · 沈阳理工大学校园猫图鉴（v0.6.3-SYLU）
+# 琴园有猫 · 沈阳理工大学校园猫图鉴（v0.6.4-SYLU）
 
 琴园有猫帮同学记录在校园里遇到的猫，当前面向**沈阳理工大学（浑南校区 · 南屏中路 6 号）**开展校内测试。同一只猫可以有多个别名和多条目击记录，图鉴只计一只。游客可以直接浏览图鉴、通过**高德实景校园猫地图**查看校内地标与猫猫时空轨迹、用「照片查查」完成多猫查重与品种花色识别，或向「猫猫助手」查询校园猫动态；注册登录后可以提交目击、点亮个人猫册、参与校园定点观察、补充别名，以及生成带二维码的高清相遇卡与重遇卡。
 
@@ -12,13 +12,18 @@
 
   * **下载源二（GitHub 仓库源）**：[从 GitHub 下载 CampusCats-Android.apk](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-Android.apk)（仓库内路径：`downloads/CampusCats-Android.apk`）
 
-  * **使用与升级说明**：安装后默认连接 `https://thickearth.online`（网页内容随线上 `v0.6.3-SYLU` 热更新，App 内亦可一键检查并下载更新安装包），首页点「拍照记录」即可拍照或选图；无网或未登录时可先存为**本机草稿**，联网登录后再提交。若学校后续更换域名，可在「我的手记」或离线重连页展开「切换校园站点地址」直接修改。*注：0.4.0 起改用持久化正式签名证书，若此前安装过早期 0.2.x / 0.3.0 测试包提示签名不一致，请先提交本机草稿并卸载旧包后安装一次，后续版本均可直接覆盖更新。*
+  * **使用与升级说明**：安装后默认连接校园图鉴。首页可拍照或选图，未联网或未登录时可以先保存本机草稿。已安装旧版的同学可在「我的手记」检查客户端更新。
+  * **旧包签名不同怎么办**：如果安卓提示签名不一致，先联网提交本机草稿，再卸载旧版并安装 0.6.4。后续正式版本会沿用 0.6.4 的签名。
 
 * **iPhone / iPad（PWA 桌面版）** 用 Safari 打开 <https://thickearth.online/>，点底栏「分享」→「添加到主屏幕」，即可从桌面图标全屏进入。
 
 * **iOS 工程源码下载** 仓库提供已预设 `https://thickearth.online` 地址的 Xcode 工程包（尚无直接安装的签名 IPA）。在 Mac 上解压后用 Xcode 打开 `CampusCats.xcodeproj`，在「Signing & Capabilities」选择自己的开发团队即可真机运行：[下载 iOS 工程 ZIP](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-iOS-Xcode.zip)（仓库内路径：`downloads/CampusCats-iOS-Xcode.zip`）。
 
-## 最新功能与近期更新（v0.4.0 ~ v0.6.3-SYLU）
+## 最新功能与近期更新（v0.4.0 ~ v0.6.4-SYLU）
+
+### v0.6.4-SYLU（琴园有猫）
+
+- 启用新名称和桌面标签。校园猫论坛可以参与辨认投票、给新猫命名，并在「我的手记」查看徽章。
 
 ### v0.6.3-SYLU（基于 v0.6.2-SYLU：云端主导识猫 + 暗光防误杀 + 稳定性与安全性全面优化）
 - **云端视觉模型占主导权重 + 消除重复 ONNX 推理**：`server/clip_classifier.py`、`server/ai_vision.py` 与 `server/catalog.py` 重构为单次前向复用的 `analyze_crop_once(crop)`，本地 CLIP 不再抢判纯种猫品种（统一作为 `local_assist` 毛色与物种辅助），开启云端视觉模型时跳过本地花色互斥预过滤并将同猫/异猫对比置信阈值校至 `0.55`；全图与裁剪框不再重复跑 YOLO 与 CLIP。
