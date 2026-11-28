@@ -25,12 +25,7 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Build & Sign CampusCats-Android.apk
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      - name: Build Android APK
         run: |
           set -euo pipefail
           BT=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
@@ -74,15 +69,43 @@ jobs:
           jar uf "$WORK/unsigned.apk" -C "$WORK/dex" classes.dex
           "$BT/zipalign" -f 4 "$WORK/unsigned.apk" "$WORK/aligned.apk"
 
+      - name: Check signing configuration
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::APK compiled. Configure ANDROID_KEYSTORE_BASE64 to enable signed releases."
+          fi
+
+      - name: Upload unsigned APK
+        if: steps.signing.outputs.configured == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: CampusCats-Android-Unsigned
+          path: ${{ runner.temp }}/apk-build/aligned.apk
+
+      - name: Sign and verify release APK
+        if: steps.signing.outputs.configured == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          BT=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+          WORK="$RUNNER_TEMP/apk-build"
           KEY="$WORK/campuscats-signing.jks"
           KS_ALIAS="${ANDROID_KEY_ALIAS:-pilot}"
           KS_PASS="${ANDROID_KEYSTORE_PASSWORD:-android}"
           KEY_PASS="${ANDROID_KEY_PASSWORD:-$KS_PASS}"
-          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
-            echo "::error::Configure ANDROID_KEYSTORE_BASE64 with the existing release signing key."
-            exit 1
-          fi
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEY"
+          umask 077
+          trap 'rm -f -- "$KEY"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEY"
 
           mkdir -p dist
           "$BT/apksigner" sign --v4-signing-enabled false --ks "$KEY" \
@@ -100,13 +123,14 @@ jobs:
           fi
 
       - name: Upload APK artifact
+        if: steps.signing.outputs.configured == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: CampusCats-Android-APK
           path: dist/CampusCats-Android.apk
 
       - name: Sync built APK to downloads/CampusCats-Android.apk
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && steps.signing.outputs.configured == 'true'
         run: |
           mkdir -p downloads
           cp -f dist/CampusCats-Android.apk downloads/CampusCats-Android.apk
