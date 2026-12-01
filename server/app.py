@@ -258,7 +258,6 @@ class App:
         if path == "/api/map/config":
             return {
                 "amap_key": os.getenv("AMAP_JS_KEY", "").strip(),
-                "amap_security_code": os.getenv("AMAP_SECURITY_CODE", "").strip(),
                 "amap_service_host": os.getenv("AMAP_SERVICE_HOST", "").strip(),
                 "center": [123.493886, 41.727829],
             }

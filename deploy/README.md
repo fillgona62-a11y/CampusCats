@@ -22,6 +22,12 @@ sudo systemctl reload nginx
 
 在手机上用 HTTPS 打开域名，依次检查游客浏览、注册、相机权限、上传和审核。服务账号需能写入配置的目录。配置中 `CAMPUS_ACCEL_MEDIA=1` 会让 Nginx 在业务服务核验权限后发送图片；直接调试 Python 服务时使用默认值 0。
 
+## 启用高德实景地图
+
+在高德控制台为公网域名配置 Web 端 JS API Key。在公网入口机将 `amap-nginx.conf.example` 安装到 `/etc/nginx/private/campuscats-amap.conf`，权限设为仅管理员可读，并填入高德安全密钥。启用 HTTPS 站点中的对应 `include`。如果系统 CA 文件路径与示例有差异，填写该机器的 CA 文件。
+
+在业务机的 `/etc/campuscats.env` 中设置 `AMAP_JS_KEY` 与 `AMAP_SERVICE_HOST=/_AMapService`，移除原来的 `AMAP_SECURITY_CODE`。验证 Nginx 配置后按发布流程重载，并打开地图检查底图、卫星图和逆地理编码。游客请求 `/api/map/config` 只能看到公开 JS Key、代理地址和地图中心。若旧线上响应曾返回非空安全密钥，在切换时使用高德控制台轮换。
+
 ## 增加 2 核 2 GB、200 Mbps 的图片入口
 
 把 Nginx 和 `web/` 目录放到第二台机器，域名指向它。在两台机器间建立可达的私有网络或专用隧道。将业务机绑定到该私网地址，在 Nginx 配置的 upstream 中填入同一地址。业务端口仅供入口机访问。更新网页时要部署整套 `web/`，确保网页与 API 版本相配。

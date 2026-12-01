@@ -1,0 +1,41 @@
+# Include in the HTTPS server block. Keep the installed copy outside the web root.
+set $campus_amap_jscode "REPLACE_WITH_AMAP_SECURITY_CODE";
+
+location ^~ /_AMapService/ {
+    limit_except GET { deny all; }
+    if ($args ~* "(^|&)jscode(=|&|$)") { return 400; }
+    # Nginx must never add site cookies, user authorization or request bodies upstream.
+    proxy_pass_request_headers off;
+    proxy_pass_request_body off;
+    proxy_set_header Referer $http_referer;
+    proxy_set_header Accept $http_accept;
+    proxy_set_header Content-Length "";
+    proxy_ssl_server_name on;
+    proxy_ssl_verify on;
+    proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+    proxy_hide_header Set-Cookie;
+    proxy_redirect off;
+    proxy_intercept_errors on;
+    error_page 301 302 303 307 308 =502 /__amap_redirect_blocked;
+    set $args "$args&jscode=$campus_amap_jscode";
+    proxy_pass https://restapi.amap.com/;
+
+    location ^~ /_AMapService/v4/map/styles {
+        limit_except GET { deny all; }
+        if ($args ~* "(^|&)jscode(=|&|$)") { return 400; }
+        set $args "$args&jscode=$campus_amap_jscode";
+        proxy_pass https://webapi.amap.com/v4/map/styles;
+    }
+
+    location ^~ /_AMapService/v3/vectormap {
+        limit_except GET { deny all; }
+        if ($args ~* "(^|&)jscode(=|&|$)") { return 400; }
+        set $args "$args&jscode=$campus_amap_jscode";
+        proxy_pass https://fmap01.amap.com/v3/vectormap;
+    }
+}
+
+location = /__amap_redirect_blocked {
+    internal;
+    return 502;
+}

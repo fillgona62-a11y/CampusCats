@@ -59,11 +59,8 @@ server {
         proxy_read_timeout 90s;
         proxy_next_upstream error timeout http_502 http_503 http_504;
     }
-    # 可选：高德安全密钥服务端代理（启用后可设 AMAP_SERVICE_HOST=https://你的域名/_AMapService，不在前端暴露 securityJsCode）
-    # location /_AMapService/ {
-    #     set $args "$args&jscode=YOUR_AMAP_SECURITY_CODE";
-    #     proxy_pass https://restapi.amap.com/;
-    # }
+    # 启用高德代理后取消注释。私有配置参见 amap-nginx.conf.example。
+    # include /etc/nginx/private/campuscats-amap.conf;
     # Only an authorized response from the application can select a file here.
     location /_campus_media/ {
         internal;

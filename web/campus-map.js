@@ -160,9 +160,7 @@ async function loadAmap() {
             throw new Error('服务端尚未配置高德地图密钥（AMAP_JS_KEY）。');
         }
         if (cfg.amap_service_host) {
-            window._AMapSecurityConfig = { serviceHost: cfg.amap_service_host };
-        } else if (cfg.amap_security_code) {
-            window._AMapSecurityConfig = { securityJsCode: cfg.amap_security_code };
+            window._AMapSecurityConfig = { serviceHost: new URL(cfg.amap_service_host, window.location.origin).href };
         }
         await new Promise((resolve, reject) => {
             document.querySelectorAll('script[data-amap-sdk]').forEach(el => el.remove());

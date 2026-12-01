@@ -114,16 +114,25 @@ class V050MultiCatAndGeoTests(unittest.TestCase):
                 "location_accuracy": 10,
             }, cookie=cookie)
 
-            def _get(path):
-                env = {"REQUEST_METHOD": "GET", "PATH_INFO": path, "REMOTE_ADDR": "127.0.0.1", "HTTP_COOKIE": cookie}
+            def _get(path, session=""):
+                env = {"REQUEST_METHOD": "GET", "PATH_INFO": path, "REMOTE_ADDR": "127.0.0.1", "HTTP_COOKIE": session}
                 st = []
                 body = b"".join(application(env, lambda s, h: st.append(int(s.split()[0]))))
                 return st[0], json.loads(body.decode("utf-8"))
 
-            c1, cfg = _get("/api/map/config")
+            with mock.patch.dict("os.environ", {
+                "AMAP_JS_KEY": "test-public-key",
+                "AMAP_SECURITY_CODE": "test-private-jscode",
+                "AMAP_SERVICE_HOST": "/_AMapService",
+            }):
+                c1, cfg = _get("/api/map/config")
             self.assertEqual(c1, 200)
-            self.assertIn("amap_key", cfg)
-            c2, ms = _get("/api/map/sightings")
+            self.assertEqual(cfg, {
+                "amap_key": "test-public-key",
+                "amap_service_host": "/_AMapService",
+                "center": [123.493886, 41.727829],
+            })
+            c2, ms = _get("/api/map/sightings", cookie)
             self.assertEqual(c2, 200)
             self.assertEqual(len(ms["sightings"]), 1)
             self.assertAlmostEqual(ms["sightings"][0]["latitude"], 41.727829, places=5)
