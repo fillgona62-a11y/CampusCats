@@ -3,7 +3,7 @@
 Upgrades:
 - Automatic multi-cat bounding box detection & anti-human/anti-dog filtering on uploaded chat photos.
 - Passes `media_dir` so SIFT local landmark reranking and side-by-side VLM verification work inside chat.
-- Smart Chinese entity & attribute extraction in `_local_fallback` (matches cat names, aliases, SYLU landmarks,
+- Smart Chinese entity & attribute extraction in `_structured_reply` (matches cat names, aliases, SYLU landmarks,
   coats, breeds, sex, and neutered status without requiring spaces).
 - Automatic graceful retry when a configured provider rejects `tools` schema, plus clean fallback handling.
 """
@@ -281,12 +281,16 @@ def _execute_tool(db, name, args, context):
         if not photo:
             return {"error": "当前对话未附带照片，请先选一张照片。"}
         area = str(args.get("area") or context.get("area") or "").strip()
-        boxes, auto_count = _resolve_photo_boxes(photo, context.get("boxes"))
-        result = identify(
-            db,
-            {"photo": photo, "boxes": boxes, "area": area, "cloud_photo": context["cloud_photo"]},
-            media_dir=context.get("media_dir"),
-        )
+        payload = {"photo": photo, "area": area, "cloud_photo": context["cloud_photo"]}
+        if context.get("require_combined"):
+            explicit_boxes = context.get("boxes")
+            payload.update(require_combined=True, box_mode="manual" if explicit_boxes is not None else "auto",
+                           boxes=explicit_boxes)
+            result = identify(db, payload, media_dir=context.get("media_dir"))
+            auto_count = len(result.get("detected_boxes", [])) if explicit_boxes is None else None
+        else:
+            boxes, auto_count = _resolve_photo_boxes(photo, context.get("boxes"))
+            result = identify(db, dict(payload, boxes=boxes), media_dir=context.get("media_dir"))
         result["auto_detected_count"] = auto_count
         context["identification"] = result
         for entry in result["results"]:
@@ -371,8 +375,8 @@ def _extract_chinese_tokens(db, text):
     return tokens
 
 
-def _local_fallback(db, message, context):
-    """Deterministic local assistant when no LLM API key is configured or when pre-grounding chat mode."""
+def _structured_reply(db, message, context):
+    """Render the available database and photo results without a separate chat request."""
     lines = []
     used_tools = []
     text = message.strip()
@@ -380,27 +384,44 @@ def _local_fallback(db, message, context):
     if context.get("photo"):
         used_tools.append("identify_uploaded_photo")
         res = _execute_tool(db, "identify_uploaded_photo", {"area": context.get("area", "")}, context)
+        combined = res.get("combined") is True
         items = res.get("results", [])
+        if combined and not items:
+            lines.append("暂时无法确认画面中的猫。可以在「照片查查」手动框选，或换一张更清楚的照片。")
         if len(items) > 1:
-            lines.append(f"已在照片中自动识别出 **{len(items)} 只猫咪**，逐只比对结果如下：")
+            if combined:
+                lines.append(f"已对 **{len(items)} 个取景** 完成联合辨认。")
+            else:
+                lines.append(f"已在照片中自动识别出 **{len(items)} 只猫咪**，逐只比对结果如下：")
         for idx, item in enumerate(items, start=1):
             rec = item.get("record_status") or {}
             if rec.get("status") == "not_a_cat" or item.get("not_cat"):
-                lines.append("【非猫咪画面提示】")
+                if not combined:
+                    lines.append("【非猫咪画面提示】")
                 lines.append(f"• {rec.get('summary', '未在照片中检测到猫咪（可能是人像或非猫景物），已跳过品种与档案比对。')}")
                 continue
             ai_p = item.get("ai_profile") or {}
             title = f"【照片识别 · 猫 {idx}】" if len(items) > 1 else "【照片识别结果】"
             lines.append(title)
             lines.append(f"• 在库查重：{rec.get('summary', '暂无法判断')}")
-            if item.get("candidates"):
-                top = item["candidates"][0]
-                pct = round(float(top.get("similarity", 0.0)) * 100)
-                lines.append(f"• 首选候选：**{top['name']}**（匹配度约 {pct}%，常出没：{top.get('area') or '待补充'}）")
+            candidates = item.get("candidates") or []
+            if candidates:
+                if combined and rec.get("status") != "possible_match":
+                    names = "、".join(candidate["name"] for candidate in candidates)
+                    lines.append(f"• 可对照的档案有 {names}。")
+                elif not combined:
+                    top = candidates[0]
+                    pct = round(float(top.get("similarity", 0.0)) * 100)
+                    lines.append(f"• 首选候选：**{top['name']}**（匹配度约 {pct}%，常出没：{top.get('area') or '待补充'}）")
             if ai_p:
                 feat = "、".join(ai_p.get("features") or [])
                 src = ai_p.get("source")
-                if src == "vlm":
+                if src == "combined":
+                    lines.append(
+                        f"• 推测品种为 **{ai_p.get('breed', '未知')}**，花色为 **{ai_p.get('coat', '待确认')}**。"
+                        + (f"可见特征包括{feat}。" if feat else "")
+                    )
+                elif src == "vlm":
                     lines.append(
                         f"• 品种与花色（云端视觉）：**{ai_p.get('breed', '未知')}**｜花色：**{ai_p.get('coat', '待补')}**"
                         + (f"｜特征：{feat}" if feat else "")
@@ -464,7 +485,7 @@ def _local_fallback(db, message, context):
         lines.append("你好！你可以发一张猫照片让我查查库里有没有记录过、是什么品种花色（支持一图多猫），或直接问我某区域有哪些校园猫。")
 
     return {
-        "mode": "local_fallback",
+        "mode": "combined_photo" if context.get("require_combined") else "local_fallback",
         "reply": "\n".join(lines),
         "cards": list(context["cards"].values()),
         "identification": context.get("identification"),
@@ -488,6 +509,7 @@ def chat(db, body, media_dir=None):
 
     context = {
         "cloud_photo": body.get("cloud_photo") is True,
+        "require_combined": bool(photo and body.get("require_combined") is True),
         "photo": photo,
         "area": area,
         "boxes": boxes,
@@ -495,10 +517,12 @@ def chat(db, body, media_dir=None):
         "cards": {},
         "identification": None,
     }
+    if context["require_combined"]:
+        return _structured_reply(db, message, context)
     cfg = ai_vision.llm_config()
 
     if not cfg["enabled"]:
-        return _local_fallback(db, message, context)
+        return _structured_reply(db, message, context)
 
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     for turn in history[-8:]:
@@ -513,14 +537,14 @@ def chat(db, body, media_dir=None):
     messages.append({"role": "user", "content": user_text})
 
     if not _LLM_SLOTS.acquire(blocking=False):
-        busy_fallback = _local_fallback(db, message, context)
+        busy_fallback = _structured_reply(db, message, context)
         busy_fallback["reply"] += "\n（当前智能对话请求较多，已自动切换为快速本地查库模式。）"
         return busy_fallback
 
     used_tools = []
     try:
         if cfg.get("protocol") == "chat":
-            local = _local_fallback(db, message, context)
+            local = _structured_reply(db, message, context)
             db.commit()
             messages.insert(1, {"role": "system", "content": "本轮校园图鉴的真实数据库与识图结果供参考：\n" + local["reply"]})
             response = _call_chat_llm(messages, cfg)
@@ -536,7 +560,7 @@ def chat(db, body, media_dir=None):
             except ValueError as err:
                 # If a provider endpoint does not support function calling (`tools`), retry once grounded with local results
                 if step == 0 and "HTTP 400" in str(err):
-                    local = _local_fallback(db, message, context)
+                    local = _structured_reply(db, message, context)
                     db.commit()
                     grounded = list(messages)
                     grounded.insert(1, {"role": "system", "content": "本轮校园图鉴的真实数据库与识图结果供参考：\n" + local["reply"]})
@@ -549,7 +573,7 @@ def chat(db, body, media_dir=None):
             tool_calls = choice.get("tool_calls") or []
             if not tool_calls:
                 if photo and not context["identification"]:
-                    return _local_fallback(db, message, context)
+                    return _structured_reply(db, message, context)
                 reply_text = (choice.get("content") or "").strip()
                 return {
                     "mode": "llm",
@@ -574,9 +598,9 @@ def chat(db, body, media_dir=None):
                         "content": json.dumps(result, ensure_ascii=False),
                     }
                 )
-        return _local_fallback(db, message, context)
+        return _structured_reply(db, message, context)
     except (OSError, ValueError, KeyError, IndexError, AttributeError, TypeError):
-        fallback = _local_fallback(db, message, context)
+        fallback = _structured_reply(db, message, context)
         fallback["reply"] += "\n（当前大模型接口暂时不可用，已自动切换为本地查库模式。）"
         return fallback
     finally:

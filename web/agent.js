@@ -196,7 +196,10 @@ export function initAgentWidget() {
         if (!msg && !pendingPhoto) return;
         const turn = generation;
         const photoToSend = pendingPhoto;
-        const useCloud = cloud.checked;
+        if (photoToSend && (!hasCloudVision || !cloud.checked)) {
+            appendMsg('bot', hasCloudVision ? '勾选照片发送许可后即可进行联合识别。' : '照片识别暂不可用，请稍后再试。');
+            return;
+        }
         cloud.checked = false;
         cloudLabel.hidden = true;
         pendingPhoto = '';
@@ -206,9 +209,11 @@ export function initAgentWidget() {
         const loading = appendMsg('bot', '正在查询图鉴并分析…');
         try {
             const payload = { message: msg, history: history.slice(-6) };
-            if (photoToSend) Object.assign(payload, { photo: photoToSend, cloud_photo: useCloud });
+            if (photoToSend) Object.assign(payload, { photo: photoToSend, cloud_photo: true, require_combined: true });
             const res = await api('/agent/chat', payload);
             if (turn !== generation) return;
+            if (photoToSend && res.identification?.combined !== true)
+                throw new Error('联合识别暂不可用，请稍后重试。');
             loading.remove();
             appendMsg('bot', res.reply || '已完成查询。', renderCards(res.cards));
             history.push({ role: 'user', content: msg || '上传了一张猫照片进行识别' });

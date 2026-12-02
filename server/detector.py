@@ -171,7 +171,7 @@ def _soft_nms(boxes, scores, *, conf_thresh=0.28, iou_hard=0.72, sigma=0.40, max
 
 def _run_full_frame_scan(image, *, conf_thresh=0.28, iou_thresh=0.45, max_boxes=8):
     """Run full-frame YOLO detection ONCE, returning boxes plus class maxima and low-light retry if needed."""
-    empty = {"cats": [], "person_score": 0.0, "dog_score": 0.0, "cat_max": 0.0}
+    empty = {"cats": [], "person_score": 0.0, "dog_score": 0.0, "cat_max": 0.0, "evaluated": False}
     eng = _engine()
     if eng is None:
         return empty
@@ -259,6 +259,7 @@ def _run_full_frame_scan(image, *, conf_thresh=0.28, iou_thresh=0.45, max_boxes=
         "person_score": person_score,
         "dog_score": dog_score,
         "cat_max": cat_max,
+        "evaluated": True,
     }
 
 
@@ -297,6 +298,8 @@ def inspect_image_subjects(image):
         "cats": cats,
         "person_score": person_score,
         "dog_score": dog_score,
+        "cat_max": scan.get("cat_max", 0.0),
+        "evaluated": scan.get("evaluated", False),
         "non_cat_type": non_cat,
         "clip_species": clip_res,
     }
@@ -319,7 +322,7 @@ def _boxes_overlap(box_a, box_b):
     return iou >= 0.25 or containment >= 0.45
 
 
-def verify_box_is_cat(image, box, *, frame_info=None, cloud_vlm_active=False):
+def verify_box_is_cat(image, box, *, frame_info=None, cloud_vlm_active=False, require_evidence=False):
     """Verify whether a box likely contains a cat without re-running YOLO on tight sub-crops.
 
     When `cloud_vlm_active=True`, local stage only blocks unambiguous non-cats (human selfies, clear
@@ -377,7 +380,7 @@ def verify_box_is_cat(image, box, *, frame_info=None, cloud_vlm_active=False):
         }
 
     # 3. Fallback when only full-frame YOLO is enabled (CLIP unavailable)
-    if frame_info:
+    if frame_info and (not require_evidence or frame_info.get("evaluated")):
         person_max = float(frame_info.get("person_score", 0.0))
         dog_max = float(frame_info.get("dog_score", 0.0))
         cat_max = float(frame_info.get("cat_max", 0.0))
@@ -407,4 +410,10 @@ def verify_box_is_cat(image, box, *, frame_info=None, cloud_vlm_active=False):
                 "clip_analysis": None,
             }
 
-    return {"checked": True, "is_cat": True, "non_cat_type": None, "reason": "", "clip_analysis": clip_once}
+    return {
+        "checked": not require_evidence,
+        "is_cat": True,
+        "non_cat_type": None,
+        "reason": "",
+        "clip_analysis": clip_once,
+    }

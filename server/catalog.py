@@ -37,6 +37,8 @@ CARE_VALUES = ("school", "attention", "adopted", "memorial")
 _REF_CACHE_LOCK = threading.Lock()
 _REF_CACHE = OrderedDict()
 _EXTRA_LOOKUP_WORKERS = threading.BoundedSemaphore(2)
+_COMBINED_UNAVAILABLE = "联合辨认暂不可用，请稍后重试。"
+_COMBINED_RETRY_PHOTO = "暂时无法确认画面中的猫，请补拍清晰照片或调整框选。"
 
 
 def connect(path):
@@ -363,6 +365,129 @@ def _review_digest(photo, boxes):
     return hashlib.sha256(json.dumps([photo, coordinates], separators=(",", ":")).encode()).hexdigest()
 
 
+def _identify_references(db):
+    db.execute("BEGIN")
+    cats = catalog(db)
+    refs = references(db)
+    db.commit()
+    return cats, refs, len({r[0] for r in refs})
+
+
+def _combined_appearance(crop, cloud_profile, gate):
+    if not cloud_profile:
+        return None
+    local_profile = ai_vision.classify_cat_crop(
+        crop, allow_remote=False, precomputed_clip=gate.get("clip_analysis")
+    ) or {}
+    coats_conflict = _coat_conflict(local_profile.get("coat"), cloud_profile.get("coat"))
+    return {
+        "source": "combined",
+        "coat": "花色待确认" if coats_conflict else cloud_profile.get("coat", "花色待确认"),
+        "breed": "未知" if coats_conflict or cloud_profile.get("breed_confidence") == "low"
+        else cloud_profile.get("breed", "未知"),
+        "features": [] if coats_conflict else cloud_profile.get("features", []),
+        "neutered_hint": "unknown" if coats_conflict else cloud_profile.get("neutered_hint", "unknown"),
+    }
+
+
+def _identify_combined(db, image, boxes, mode, area, media_dir, deadline):
+    scan = detector.inspect_image_subjects(image)
+    local_evaluated = scan.get("evaluated") or scan.get("clip_species") is not None
+    detected_boxes = None
+    if mode == "auto":
+        detected_boxes = [item["box"] for item in scan["cats"][:8]]
+        if not detected_boxes:
+            if not local_evaluated:
+                raise Problem(_COMBINED_UNAVAILABLE, 503)
+            scene = ai_vision.review_scene(image, timeout=15)
+            if scene and scene.get("uncertain") is True:
+                raise Problem(_COMBINED_RETRY_PHOTO, 422)
+            if not scene or not isinstance(scene.get("boxes"), list):
+                raise Problem(_COMBINED_UNAVAILABLE, 502)
+            if not scene["boxes"]:
+                if (scan.get("clip_species") or {}).get("is_cat"):
+                    raise Problem(_COMBINED_RETRY_PHOTO, 422)
+                return {"combined": True, "results": [], "detected_boxes": [], "box_source": mode}
+            try:
+                detected_boxes = validate_boxes(scene["boxes"])
+            except Problem:
+                raise Problem(_COMBINED_UNAVAILABLE, 502) from None
+        boxes = detected_boxes
+
+    cats, refs, reference_count = _identify_references(db)
+
+    def identify_one(box):
+        gate = detector.verify_box_is_cat(image, box, frame_info=scan, require_evidence=True)
+        if not (gate["checked"] or local_evaluated):
+            raise Problem(_COMBINED_UNAVAILABLE, 503)
+        local_cat = gate["is_cat"] if gate["checked"] else None
+        crop = image.crop(pixel_box(image, box)).convert("RGB")
+        analysis = analyze_crop(image, box) if local_cat is True else None
+        usable = bool(analysis and analysis["usable"])
+        candidates = matched_profiles(analysis, refs, cats, limit=5, area=area) if usable else []
+        if candidates and media_dir is not None:
+            candidates = face_match.rerank_with_local_features(crop, candidates, refs, media_dir)[:5]
+        local_match = assess_db_match(candidates, reference_count, area=area, usable=usable)
+        pictured = _load_candidate_crops(candidates, refs, media_dir) if candidates and media_dir is not None else []
+        timeout = min(30, deadline - time.monotonic() - 1)
+        if timeout < 1:
+            raise Problem(_COMBINED_UNAVAILABLE, 503)
+        comparison = None
+        if pictured:
+            comparison = ai_vision.compare_candidates_vlm(
+                crop, pictured, allow_remote=True, timeout=timeout, require_species=True
+            )
+            judgment = comparison
+            cloud_profile = comparison.get("ai_profile") if comparison else None
+        else:
+            judgment = cloud_profile = ai_vision.classify_cat_crop(
+                crop, allow_remote=True, timeout=timeout, require_remote=True
+            )
+        if not judgment or judgment.get("source") != "vlm" or type(judgment.get("is_cat")) is not bool:
+            raise Problem(_COMBINED_UNAVAILABLE, 502)
+
+        cloud_cat = judgment["is_cat"]
+        result = {"box": box, "usable": usable, "not_cat": False, "candidates": [], "ai_profile": None}
+        if local_cat is not True or not cloud_cat:
+            # An uncertain or disagreeing crop must not generate an upload recommendation.
+            status = assess_db_match([], reference_count, area=area, not_cat=True,
+                                     not_cat_reason="未找到可确认的猫咪。" if local_cat is False and not cloud_cat
+                                     else _COMBINED_RETRY_PHOTO)
+            if local_cat is not False or cloud_cat:
+                status["status"] = "ambiguous"
+            return dict(result, usable=False, not_cat=True, record_status=status)
+
+        status = assess_db_match([], reference_count, area=area, usable=usable)
+        if usable and reference_count:
+            # Use the original snapshot of the local ranking before the cloud can change the top candidate.
+            index = comparison.get("best_candidate_index") if comparison else None
+            picked = pictured[index - 1] if type(index) is int and 1 <= index <= len(pictured) else None
+            confident = bool(comparison and comparison.get("confidence", 0) >= 0.55)
+            if (picked and confident and comparison.get("verdict") == "same_cat"
+                    and local_match["status"] == "possible_match" and picked["id"] == local_match["top_cat_id"]):
+                status = dict(local_match, summary=f"综合辨认后，最可能是「{picked['name']}」。请对照参考照片核实。")
+            elif candidates:
+                status.update(status="ambiguous", summary="暂时无法确认是哪只猫，可对照候选照片。")
+            else:
+                status["summary"] = "未找到可比对的参考照，身份待确认。"
+            result["candidates"] = [
+                {key: item[key] for key in ("id", "name", "coat", "photo_url", "thumbnail_url")
+                 if key in item}
+                for item in pictured
+            ]
+        return dict(result, record_status=status,
+                    ai_profile=_combined_appearance(crop, cloud_profile, gate) if usable else None)
+
+    response = {
+        "combined": True,
+        "results": _identify_boxes(boxes, identify_one, True),
+        "reference_count": reference_count,
+    }
+    if detected_boxes is not None:
+        response.update(detected_boxes=detected_boxes, box_source=mode)
+    return response
+
+
 def identify(db, body, media_dir=None, *, reviewer_uid=None):
     import community
 
@@ -375,6 +500,15 @@ def identify(db, body, media_dir=None, *, reviewer_uid=None):
     deadline = time.monotonic() + 45
     allow_remote = body.get("cloud_photo") is True
     cloud_vlm_ready = allow_remote and ai_vision.has_cloud_vlm()
+    if body.get("require_combined") is True:
+        if not allow_remote:
+            raise Problem("请确认是否使用云端视觉辨认。")
+        if mode == "cloud_review":
+            raise Problem("联合辨认支持自动或手动框选。")
+        if not cloud_vlm_ready:
+            raise Problem(_COMBINED_UNAVAILABLE, 503)
+        return _identify_combined(db, image, boxes, mode, area, media_dir, deadline)
+
     frame_info = None
     detected_boxes = None
     if mode == "cloud_review":
@@ -401,11 +535,7 @@ def identify(db, body, media_dir=None, *, reviewer_uid=None):
         frame_info = detector._run_full_frame_scan(image)
     if detected_boxes:
         frame_info = {"cats": [{"box": box} for box in detected_boxes]}
-    db.execute("BEGIN")
-    cats = catalog(db)
-    refs = references(db)
-    db.commit()
-    reference_count = len({r[0] for r in refs})
+    cats, refs, reference_count = _identify_references(db)
     confidence_config = community.calibration()
 
     def identify_one(box):

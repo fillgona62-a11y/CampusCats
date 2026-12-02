@@ -12,6 +12,9 @@ const paths = {
     image: 'M3 3h18v18H3z M3 17l5-5 4 4 4-6 5 7 M9 8h.1',
     chevron: 'm9 5 7 7-7 7',
     bookmark: 'M6 4h12v17l-6-4-6 4z',
+    chat: 'M4 5h16v11H9l-5 4z M8 9h8m-8 3h5',
+    survey: 'M6 5h12v16H6z M9 5V3h6v2 M9 10h6m-6 4h6m-6 4h4',
+    guide: 'M12 3v2m0 14v2M3 12h2m14 0h2M6 6l1.5 1.5m9 9L18 18M6 18l1.5-1.5m9-9L18 6 M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0z',
 };
 export function icon(name) {
     return `<svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="${paths[name] || paths.cat}"/></svg>`;

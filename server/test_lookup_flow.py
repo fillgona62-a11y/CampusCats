@@ -21,10 +21,91 @@ class LookupFlowTests(unittest.TestCase):
         self.service = app.App(Path(self.tmp.name), None)
         self.photo = _rich_photo_b64()
 
-    def lookup(self, mode, cloud=False):
+    def lookup(self, mode, cloud=False, **options):
         with closing(catalog.connect(self.service.db_path)) as db:
-            return catalog.identify(db, {"photo": self.photo, "box_mode": mode, "cloud_photo": cloud},
+            return catalog.identify(db, {"photo": self.photo, "box_mode": mode, "cloud_photo": cloud, **options},
                                     self.service.media)
+
+    def test_combined_needs_both_models_and_no_local_fallback(self):
+        box = [0, 0, 1, 1]
+        scan = {"cats": [{"box": box}], "evaluated": True}
+        with mock.patch("ai_vision.has_cloud_vlm", return_value=False):
+            with self.assertRaises(Problem) as missing:
+                self.lookup("auto", True, require_combined=True)
+        self.assertEqual(missing.exception.status, 503)
+
+        with mock.patch("ai_vision.llm_config", return_value={"enabled": True, "vision_model": "test", "timeout": 10,
+                                                             "scope": "personal"}), \
+             mock.patch("providers.completion") as complete, \
+             mock.patch("detector.inspect_image_subjects", return_value=scan), \
+             mock.patch("detector.is_enabled", return_value=True):
+            for content in ("{}", '{"breed":"布偶猫"}', '{"is_cat":"true"}'):
+                complete.return_value = {"choices": [{"message": {"content": content}}]}
+                with self.assertRaises(Problem) as bad_reply:
+                    self.lookup("auto", True, require_combined=True)
+                self.assertEqual(bad_reply.exception.status, 502)
+            complete.return_value = {"choices": [{"message": {"content": '{"is_cat":true,"breed":"未知"}'}}]}
+            result = self.lookup("auto", True, require_combined=True)
+            self.assertTrue(result["combined"])
+            self.assertEqual(result["detected_boxes"], [box])
+            item, = result["results"]
+            self.assertEqual(item["record_status"]["status"], "no_reference")
+            self.assertEqual(item["ai_profile"]["source"], "combined")
+            self.assertNotIn("vlm_compare", item)
+            self.assertNotIn("warnings", item)
+            self.assertNotIn("identity_estimate", item)
+            scan.update(cats=[], evaluated=False)
+            with self.assertRaises(Problem) as no_local:
+                self.lookup("auto", True, require_combined=True)
+            self.assertEqual(no_local.exception.status, 503)
+
+    def test_combined_scene_rechecks_and_rejects_disagreement(self):
+        scan = {"cats": [], "evaluated": True, "dog_score": 0.87}
+        with mock.patch("ai_vision.has_cloud_vlm", return_value=True), \
+             mock.patch("detector.inspect_image_subjects", return_value=scan), \
+             mock.patch("detector.is_enabled", return_value=True), \
+             mock.patch("ai_vision.review_scene", return_value={"boxes": []}) as scene, \
+             mock.patch("ai_vision.classify_cat_crop", return_value={"is_cat": True, "source": "vlm"}) as cloud:
+            result = self.lookup("auto", True, require_combined=True)
+            self.assertTrue(result["combined"])
+            self.assertEqual(result["results"], [])
+            scene.assert_called_once()
+            cloud.assert_not_called()
+            scene.return_value = {"boxes": [[0, 0, 1, 1]]}
+            row, = self.lookup("auto", True, require_combined=True)["results"]
+            self.assertTrue(row["not_cat"])
+            self.assertEqual(row["record_status"]["status"], "ambiguous")
+            self.assertIsNone(row["ai_profile"])
+            cloud.assert_called_once()
+
+    def test_combined_identity_requires_agreement_with_local_ranking(self):
+        box = [0, 0, 1, 1]
+        candidates = [
+            {"id": 11, "name": "奶糖", "distance": 0.06, "coat": "纯白", "photo_url": "/media/crop/11.jpg"},
+            {"id": 22, "name": "芝麻", "distance": 0.14, "coat": "纯黑", "photo_url": "/media/crop/22.jpg"},
+        ]
+        scan = {"cats": [{"box": box}], "evaluated": True}
+        cloud = {"source": "vlm", "is_cat": True, "verdict": "same_cat", "best_candidate_index": 2, "confidence": 0.96}
+        with mock.patch("ai_vision.has_cloud_vlm", return_value=True), \
+             mock.patch("detector.inspect_image_subjects", return_value=scan), \
+             mock.patch("detector.is_enabled", return_value=True), \
+             mock.patch("catalog._identify_references", return_value=({}, [], 2)), \
+             mock.patch("catalog.matched_profiles", return_value=candidates), \
+             mock.patch("face_match.rerank_with_local_features", return_value=candidates), \
+             mock.patch("catalog._load_candidate_crops", return_value=candidates), \
+             mock.patch("ai_vision.compare_candidates_vlm", return_value=cloud):
+            conflict, = self.lookup("auto", True, require_combined=True)["results"]
+            self.assertEqual(conflict["record_status"]["status"], "ambiguous")
+            self.assertIsNone(conflict["record_status"]["top_cat_id"])
+            self.assertNotIn("distance", conflict["candidates"][0])
+            cloud["best_candidate_index"] = 1
+            agreement, = self.lookup("auto", True, require_combined=True)["results"]
+            self.assertEqual(agreement["record_status"]["status"], "possible_match")
+            self.assertEqual(agreement["record_status"]["top_cat_id"], 11)
+            cloud["verdict"] = "different_cat"
+            different, = self.lookup("auto", True, require_combined=True)["results"]
+            self.assertEqual(different["record_status"]["status"], "ambiguous")
+            self.assertIsNone(different["record_status"]["top_cat_id"])
 
     def test_detected_boxes_reuse_the_first_scan(self):
         scan = {"cats": [{"box": [0, 0, .5, 1]}, {"box": [.5, 0, .5, 1]}], "non_cat_type": None}

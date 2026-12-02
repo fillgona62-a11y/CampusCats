@@ -5,14 +5,7 @@ const dayKey = new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', mon
 const dayLabel = new Intl.DateTimeFormat('zh-CN', { timeZone, month: 'long', day: 'numeric' });
 const clock = new Intl.DateTimeFormat('zh-CN', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
-export function journalTabs(active) {
-    const links = [['home', '逛逛'], ['atlas', '图鉴'], ['community', '待辨认']];
-    return '<nav class="journal-tabs" aria-label="校园猫栏目">' + links.map(([page, label]) =>
-        `<a href="#${page}" ${page === active ? 'aria-current="page"' : ''}>${label}</a>`
-    ).join('') + '</nav>';
-}
-
-export function journalDock(href, label) {
+function journalDock(href, label) {
     return `<div class="journal-dock">${btn(href, label, 'camera')}</div>`;
 }
 
@@ -50,28 +43,29 @@ function feedDays(sightings) {
     }).join('');
 }
 
-function homeOverview(data, android) {
+function homeOverview(data) {
     const counts = [['cats', '已建档', '只'], ['active', '近30天见过', '只'], ['pending', '待辨认', '条']];
     const tools = [
-        ['map', 'pin', '校园猫地图'], ['lookup', 'search', '照片查查'], ['agent', 'cat', '猫猫助手'],
-        ['album', 'book', '我的猫册'], ['surveys', 'time', '定点观察'], ['guide', 'focus', '拍摄指南'],
+        ['map', 'pin', '校园猫地图'], ['lookup', 'image', '照片查查'], ['agent', 'cat', '猫猫助手'],
+        ['community', 'chat', '待辨认'], ['surveys', 'survey', '定点观察'], ['guide', 'guide', '拍摄指南'],
     ];
-    if (android) tools.push(['device', 'image', '本机草稿']);
     const inbox = Number(data?.community_inbox) || 0;
     return `<dl class="field-counts journal-counts" aria-label="校园目击统计">
             ${counts.map(([key, label, unit]) => `<div><dt>${label}</dt>
                 <dd>${data?.stats ? Number(data.stats[key]) : '—'}<small>${unit}</small></dd></div>`).join('')}
         </dl>
-        <div class="journal-tools" aria-label="校园猫常用功能">
-            ${tools.map(([url, symbol, label]) => url === 'agent'
-                ? `<button type="button" id="journal-agent">${icon(symbol)}${label}</button>`
-                : `<a href="#${url}">${icon(symbol)}${label}</a>`).join('')}
-        </div>
-        ${inbox > 0 ? `<a class="journal-inbox" href="#community">${icon('focus')}
-            <span>有 ${inbox} 项辨认或命名可参与</span>${icon('chevron')}</a>` : ''}`;
+        <div class="journal-tools" role="group" aria-label="常用功能">
+            ${tools.map(([url, symbol, label]) => {
+                const item = `<span class="journal-tool-icon">${icon(symbol)}</span><span>${label}</span>`;
+                if (url === 'agent')
+                    return `<button type="button" id="journal-agent" aria-haspopup="dialog" aria-controls="agent-drawer">${item}</button>`;
+                const count = url === 'community' && inbox > 0 ? `<span class="journal-tool-count" aria-label="${inbox} 项可参与">${inbox}</span>` : '';
+                return `<a href="#${url}">${item}${count}</a>`;
+            }).join('')}
+        </div>`;
 }
 
-export function feedPage(main, data, { capture, overview, android, retry, openAgent }) {
+export function feedPage(main, data, { overview, retry, openAgent }) {
     const favorite = data?.favorite;
     const favoriteCard = favorite ? `<a class="journal-favorite" href="${diaryLink(favorite)}">${photo(favorite)}
         <div><strong>${esc(favorite.cat_name)}的最近目击</strong><span>来自你的收藏</span></div>${icon('chevron')}</a>` : '';
@@ -87,15 +81,13 @@ export function feedPage(main, data, { capture, overview, android, retry, openAg
             <div><p>沈阳理工大学</p><h1>校园猫图鉴</h1></div>
             <a class="journal-search" href="#atlas/search" aria-label="搜索校园猫" title="搜索校园猫">${icon('search')}</a>
         </div>
-        ${homeOverview(overview, android)}
+        ${homeOverview(overview)}
         ${retry ? '<button type="button" class="btn light journal-retry" id="journal-retry">重新读取首页</button>' : ''}
-        ${journalTabs('home')}
         <section aria-labelledby="journal-feed-heading">
             <h2 class="journal-feed-heading" id="journal-feed-heading">校园猫日记</h2>
             ${favoriteCard}
             ${content}
         </section>
-        ${journalDock(capture, '拍照识猫')}
     </div>`;
     if (retry) main.querySelector('#journal-retry').onclick = retry;
     main.querySelector('#journal-agent').onclick = openAgent;

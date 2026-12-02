@@ -8,7 +8,7 @@ import { surveyPage } from './surveys.js';
 import { reviewPage, bindBreed } from './review.js';
 import { campusMapPage } from './campus-map.js';
 import { badgeList, communityPage } from './community.js';
-import { diaryPage, feedPage, journalTabs } from './journal.js';
+import { diaryPage, feedPage } from './journal.js';
 const installedAndroid = location.pathname === '/_app/index.html';
 const main = document.getElementById('content');
 let serial = 0, clean = null, session = null, recoveryCode = '', lastFilter = '', filterArea = '', filterTag = '';
@@ -87,16 +87,22 @@ function bindAndroidOrigin(container) {
         if (reset) reset.onclick = () => window.prompt('campuscats-origin:reset', '');
     });
 }
-const navItems = [['home', '逛逛', 'home'], ['atlas', '图鉴', 'book'], ['capture', '拍照识猫', 'camera'], ['me', '我的手记', 'user']];
-function chrome(route) {
-    let active = ['cat', 'journal'].includes(route) ? 'atlas' : ['record', 'device-capture'].includes(route) ? 'capture' : route === 'device' ? 'me' : route;
-    if (['login', 'register', 'recover', 'album', 'encounter'].includes(route))
-        active = 'me';
-    const items = [...navItems];
-    if (session?.role === 'reviewer')
-        items.push(['review', '维护', 'review']);
+const navItems = [['home', '首页', 'home'], ['atlas', '图鉴', 'book'], ['capture', '拍照识猫', 'camera'], ['me', '我的', 'user']];
+const sectionByPage = {
+    map: 'home', community: 'home', surveys: 'home', lookup: 'home', guide: 'home',
+    cat: 'atlas', journal: 'atlas', record: 'capture', 'device-capture': 'capture',
+    device: 'me', album: 'me', encounter: 'me', review: 'me', 'agent-settings': 'me',
+};
+function chrome(page, requested = '') {
+    const path = ['login', 'register', 'recover'].includes(page) ? requested || 'me' : requested || page;
+    const current = path.split('/')[0];
+    const active = path === 'atlas/favorites' ? 'me' : sectionByPage[current] || current;
+    const capturePath = installedAndroid && !session ? 'device-capture' : 'capture';
     for (const id of ['primary', 'mobile']) {
-        document.getElementById(id).innerHTML = items.map(([key, text, symbol]) => `<a href="#${key === 'capture' && installedAndroid && !session ? 'device-capture' : key}" ${key === active ? 'aria-current="page"' : ''}>${id === 'mobile' ? icon(symbol) : ''}${text}</a>`).join('');
+        document.getElementById(id).innerHTML = navItems.map(([key, text, symbol]) =>
+            `<a href="#${key === 'capture' ? capturePath : key}" ${key === active ? 'aria-current="page"' : ''}>
+                ${id === 'mobile' ? icon(symbol) : ''}<span>${text}</span></a>`
+        ).join('');
     }
     document.getElementById('account').innerHTML = icon('user') + esc(session?.nickname || '登录');
     document.getElementById('account').href = session ? '#me' : '#login/me';
@@ -106,10 +112,8 @@ function atlas(cats, mode) {
     if (!areas.includes(filterArea))
         filterArea = '';
     main.innerHTML = head('猫猫图鉴', '按名字、别名、花色或状态，找找你见过的猫。') + `<div class="gallery-controls"><label class="search-box"><span class="screen-reader">搜索名字、别名、花色或性格</span>${icon('search')}<input type="search" id="query" maxlength="80" placeholder="搜索名字、别名、花色或性格"></label><select id="areas" aria-label="筛选区域"><option value="">全部区域</option>${areas.map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join('')}</select><select id="tag-filter" aria-label="筛选状态"><option value="">全部状态</option><option value="neutered">已绝育</option><option value="intact">未绝育</option><option value="attention">需关注健康</option><option value="adopted">已领养毕业</option></select></div><div id="gallery-results" aria-live="polite"></div>`;
-    main.insertAdjacentHTML('afterbegin', journalTabs('atlas'));
-    if (session) main.querySelector('.journal-tabs').insertAdjacentHTML('beforeend',
-        mode === 'favorites' ? '<a href="#atlas">全部猫咪</a>' : '<a href="#atlas/favorites">我的收藏</a>');
     if (mode === 'favorites') {
+        main.insertAdjacentHTML('afterbegin', back('#me', '返回我的手记'));
         main.querySelector('h1').textContent = '我的收藏';
         main.querySelector('.page-head p').textContent = '从这里翻开你收藏的猫咪日记。';
     }
@@ -231,7 +235,19 @@ function auth(mode, requested = 'me') {
     const target = /^(home|atlas(?:\/favorites)?|map|agent-settings|capture(?:\/\d{1,16})?|record\/\d{1,18}|journal\/\d{1,18}(?:\/\d{1,18})?|community(?:\/\d{1,5})?|me|review|album|surveys|cat\/\d{1,18}|encounter\/\d{1,18}(?:\/\d{1,18})?)$/.test(requested) ? requested : 'me';
     const create = mode === 'register', recover = mode === 'recover';
     const title = recover ? '找回密码' : create ? '创建观察账号' : '登录琴园有猫';
-    main.innerHTML = `<div class="tiny">${back('#home', '返回首页')}${head(title, create ? '注册后可以提交目击，收集自己的重遇卡片。' : '')}<form class="surface" id="auth">${recover ? '' : `<div class="seg"><a class="${!create ? 'active' : ''}" href="#login/${target}">登录</a><a class="${create ? 'active' : ''}" href="#register/${target}">注册</a></div>`}
+    const [page, id] = target.split('/');
+    const backLinks = {
+        record: ['#journal/' + id, '返回猫咪日记'],
+        journal: ['#' + target, '返回猫咪日记'],
+        cat: ['#' + target, '返回猫咪档案'],
+        community: ['#' + target, '返回待辨认'],
+    };
+    const personal = page === 'me' || target === 'atlas/favorites' || sectionByPage[page] === 'me';
+    const entry = personal ? ['#me', '返回我的手记'] : ['#home', '返回首页'];
+    if (page === 'capture' && id && installedAndroid) backLinks.capture = ['#device', '返回本机草稿'];
+    const backLink = back(...(recover ? ['#login/' + target, '返回登录'] : backLinks[page] || entry));
+    chrome(mode, target);
+    main.innerHTML = `<div class="tiny">${backLink}${head(title, create ? '注册后可以提交目击，收集自己的重遇卡片。' : '')}<form class="surface" id="auth">${recover ? '' : `<div class="seg"><a class="${!create ? 'active' : ''}" href="#login/${target}">登录</a><a class="${create ? 'active' : ''}" href="#register/${target}">注册</a></div>`}
  <label class="field"><span>邮箱</span><input name="email" required type="email" autocomplete="email" maxlength="254"></label>
  ${create ? '<label class="field"><span>昵称</span><input name="nickname" required maxlength="32" autocomplete="nickname"></label>' : ''}
  ${recover ? '<label class="field"><span>账号恢复码</span><input name="recovery_code" required autocomplete="off"></label>' : ''}
@@ -244,7 +260,7 @@ function auth(mode, requested = 'me') {
             resetAgent();
             session = reply.user;
             recoveryCode = reply.recovery_code || '';
-            chrome(mode);
+            chrome(mode, target);
             if (recoveryCode) {
                 main.innerHTML = `<div class="tiny">${head('保存账号恢复码', '忘记密码时，可以用邮箱和恢复码重设密码。')}<section class="surface"><code style="user-select:all;overflow-wrap:anywhere">${esc(recoveryCode)}</code><p>请把这串字符保存到私人密码管理器。这一页关闭后将无法再次查看。</p>${btn('#' + target, '已保存，继续', 'arrow')}</section></div>`;
                 recoveryCode = '';
@@ -254,7 +270,7 @@ function auth(mode, requested = 'me') {
                 if (location.hash === '#' + target)
                     await route();
                 else
-                    location.hash = target;
+                    location.replace('#' + target);
             }
         });
     };
@@ -307,11 +323,11 @@ async function saveReunion(r, element) {
 }
 function me(data) {
     const { user, sightings, reunions } = data;
-    main.innerHTML = `<div class="narrow">${head('我的手记', `${user.nickname} · ${user.email}`, `<button class="btn light" id="logout">退出登录</button>`)}
+    main.innerHTML = `<div class="narrow">${back('#home', '返回首页')}${head('我的手记', `${user.nickname} · ${user.email}`, `<button class="btn light" id="logout">退出登录</button>`)}
  ${user.role === 'reviewer' ? btn('#review', '进入维护工作台', 'review', 'light') : ''}
- <section class="surface"><h2>我的徽章</h2>${badgeList(data.badges)}${btn('#community', data.community_inbox ? `校园猫论坛 · ${Number(data.community_inbox)} 条可参与` : '校园猫论坛', 'focus', 'light')}</section>
  <a class="album-shortcut" href="#album">${icon('book')}<div><strong>我的猫册</strong><small>按校园区域翻看你遇见的猫</small></div>${icon('arrow')}</a>
- ${btn('#surveys', '继续定点观察或查看周报', 'pin', 'light')}
+ <div class="actions">${btn('#atlas/favorites', '我的收藏', 'bookmark', 'light')}${installedAndroid ? btn('#device', '本机草稿', 'image', 'light') : ''}</div>
+ <section class="surface"><h2>我的徽章</h2>${badgeList(data.badges)}</section>
  <div class="section-head"><h2>重遇卡片</h2></div>${reunions.length ? reunions.map((r, i) => `<article class="recap"><h2>${esc(r.cat_name)} <span>相隔 ${Number(r.days)} 天</span></h2><div class="compare">${[[r.first_photo_url, r.first_at, '初次目击'], [r.last_photo_url, r.last_at, '最近目击']].map(([url, when, title]) => `<figure>${img(url, title, 'loading="lazy"')}<figcaption>${title} · ${esc(date(when))}</figcaption></figure>`).join('')}</div><button type="button" class="btn light" data-export="${i}">生成可保存卡片</button><div class="export-result"></div></article>`).join('') : empty('time', '下一次相遇，会留下对照', '再次记录同一只猫并确认身份后，就能在这里看到两次目击的照片。')}
  <div class="section-head"><h2>我的目击</h2><span>${sightings.length} 条</span></div><div class="stack">${sightings.length ? sightings.map(entry).join('') : empty('camera', '还没有目击记录', '在校园偶遇一只猫时，拍下一张照片。', btn('#capture', '记录目击', 'camera'))}</div>
  ${androidUpdateBox()}
@@ -340,13 +356,19 @@ function me(data) {
         });
     };
 }
+function guestMe() {
+    main.innerHTML = `<div class="narrow">${back('#home', '返回首页')}${head('我的手记')}
+        <section class="surface"><div class="actions">${btn('#login/me', '登录', 'user')}${btn('#register/me', '注册', '', 'light')}</div></section>
+        ${installedAndroid ? btn('#device', '本机草稿', 'image', 'light') : ''}
+        ${androidUpdateBox()}${androidOriginBox()}</div>`;
+    bindAndroidOrigin(main);
+}
 function guide() {
-    main.innerHTML = `<div class="narrow">${back('#home', '返回首页')}${head('拍摄指南', '用看得清的照片，让下一位观察者有据可查。')}<section class="surface"><div class="guide-row"><h3>让猫留在原处</h3><p>保持距离，等它自然转身。用环境光拍下脸部、四肢或侧身。</p></div><div class="guide-row"><h3>给辨认留下线索</h3><p>尽量拍清鼻纹、足部白斑和尾部花色。如果猫在照片中太小，靠近裁切框比放大模糊图更有帮助。</p></div><div class="guide-row"><h3>同框时，逐只标记</h3><p>在照片上沿每只猫的身体画框，再逐一与已有档案比较。区域和时间可作为辅助线索。</p></div><div class="guide-row"><h3>分开记录花色和品种</h3><p>外观可以描述为“橘白短毛”。能对应到这只猫的可靠来源经维护者核对后，档案才会显示已核验的品种。</p></div></section>${btn('#capture', '去记录目击', 'camera')}</div>`;
+    main.innerHTML = `<div class="narrow">${back('#home', '返回首页')}${head('拍摄指南', '用看得清的照片，让下一位观察者有据可查。')}<section class="surface"><div class="guide-row"><h3>让猫留在原处</h3><p>保持距离，等它自然转身。用环境光拍下脸部、四肢或侧身。</p></div><div class="guide-row"><h3>给辨认留下线索</h3><p>尽量拍清鼻纹、足部白斑和尾部花色。如果猫在照片中太小，靠近裁切框比放大模糊图更有帮助。</p></div><div class="guide-row"><h3>同框时，逐只标记</h3><p>在照片上沿每只猫的身体画框，再逐一与已有档案比较。区域和时间可作为辅助线索。</p></div><div class="guide-row"><h3>分开记录花色和品种</h3><p>外观可以描述为“橘白短毛”。能对应到这只猫的可靠来源经维护者核对后，档案才会显示已核验的品种。</p></div></section></div>`;
 }
 function showFeed(data, overview = null, retry = null) {
     feedPage(main, data, {
-        capture: installedAndroid && !session ? '#device-capture' : '#capture',
-        overview, android: installedAndroid, retry,
+        overview, retry,
         openAgent: () => document.querySelector('#agent-fab').click(),
     });
     if (retry && installedAndroid) {
@@ -424,13 +446,17 @@ async function route() {
     if (!page || page === 'content')
         page = 'home';
     if (main.dataset.page === 'home' && page !== 'home') feedScroll = window.scrollY;
+    if (!['capture', 'device-capture', 'login', 'register', 'recover'].includes(page)) {
+        sessionStorage.removeItem('campuscats:prefill-area');
+    }
     const staged = ['home', 'journal'].includes(page) && Boolean(main.querySelector('.journal-layout'));
     if (!staged) {
         main.dataset.page = page;
         main.innerHTML = '<p class="loading">正在读取…</p>';
         window.scrollTo(0, 0);
     }
-    chrome(page);
+    const requested = parts.join('/');
+    chrome(page, requested);
     const localLinks = btn('#device', '本机草稿', 'book', 'light') + btn('#guide', '拍摄指南', 'focus', 'light');
     try {
         if (page === 'guide') { guide(); return; }
@@ -451,30 +477,28 @@ async function route() {
             return;
         if (session?.id !== personal.user?.id) resetAgent();
         session = personal.user;
-        chrome(page);
+        chrome(page, requested);
         if (['login', 'register', 'recover'].includes(page)) {
             auth(page, parts.slice(1).join('/') || 'me');
             return;
         }
         if (page === 'community' && !session) {
-            main.innerHTML = `<div class="journal-layout">${journalTabs('community')}${head('待辨认', '看看同学拍到了谁，帮忙认猫或给新猫取名。')}${btn('#login/community', '登录后参与', 'user')}</div>`;
+            main.innerHTML = `<div class="journal-layout">${back('#home', '返回首页')}${head('待辨认', '看看同学拍到了谁，帮忙认猫或给新猫取名。')}${btn('#login/community', '登录后参与', 'user')}</div>`;
             return;
         }
-        if ((['capture', 'record', 'me', 'review', 'album', 'encounter', 'agent-settings'].includes(page) || (page === 'atlas' && id === 'favorites')) && !session) {
-            auth('login', parts.join('/'));
+        if ((['capture', 'record', 'review', 'album', 'encounter', 'agent-settings'].includes(page) || (page === 'atlas' && id === 'favorites')) && !session) {
+            auth('login', requested);
             return;
         }
         if (page === 'me') {
-            me(personal);
+            if (session) me(personal);
+            else guestMe();
             return;
         }
         if (page === 'community') {
             const number = /^\d{1,5}$/.test(id || '') ? Number(id) : 0;
             const board = await api(number ? '/community/page/' + number : '/community');
-            if (version === serial) {
-                communityPage(main, board, number, () => version === serial && route());
-                main.firstElementChild.insertAdjacentHTML('afterbegin', journalTabs('community'));
-            }
+            if (version === serial) communityPage(main, board, number, () => version === serial && route());
             return;
         }
         if (page === 'agent-settings') {
@@ -571,6 +595,7 @@ async function route() {
         if (version === serial) {
             main.dataset.page = page;
             if (page === 'home') { showFeed(null, null, route); return; }
+            if (installedAndroid && page === 'me') { guestMe(); return; }
             main.innerHTML = empty('focus', '暂时无法读取', e.message, '<div class="actions"><button class="btn light" id="retry">重新读取</button>' + (installedAndroid ? localLinks : '') + '</div>') + androidOriginBox();
             main.querySelector('#retry').onclick = route;
             bindAndroidOrigin(main);
@@ -578,6 +603,13 @@ async function route() {
     }
 }
 window.addEventListener('hashchange', route);
+for (const id of ['primary', 'mobile']) {
+    document.getElementById(id).addEventListener('click', event => {
+        if (event.target.closest('a[href="#home"]') && main.dataset.page === 'home') {
+            window.scrollTo(0, 0);
+        }
+    });
+}
 window.addEventListener('pagehide', () => {
     if (clean)
         clean();

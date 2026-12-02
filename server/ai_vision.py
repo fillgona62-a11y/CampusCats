@@ -11,6 +11,7 @@ Supports three progressive tiers:
 import base64
 import io
 import json
+import math
 import os
 import re
 import urllib.error
@@ -166,7 +167,7 @@ def _heuristic_profile(crop):
     }
 
 
-def _call_vlm(crop, cfg):
+def _call_vlm(crop, cfg, *, require_species=False):
     b64 = _encode_jpeg_b64(crop)
     prompt = (
         "你是一位校园流浪猫图鉴识别专家。请先判断画面主体是否为猫（若为人像、自拍、狗、其他动物或无猫景物，必须设 is_cat 为 false），"
@@ -198,7 +199,7 @@ def _call_vlm(crop, cfg):
         raw = providers.completion(cfg, payload)
     else:
         raw = _environment_completion(cfg, payload)
-    return _vision_result(raw, cfg["vision_model"])
+    return _vision_result(raw, cfg["vision_model"], require_species=require_species)
 
 
 def _environment_completion(cfg, payload):
@@ -217,12 +218,12 @@ def _environment_completion(cfg, payload):
         return json.loads(resp.read().decode("utf-8"))
 
 
-def _vision_result(raw, model):
+def _vision_result(raw, model, *, require_species=False):
     content = raw["choices"][0]["message"]["content"]
     if isinstance(content, list):
         content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
     parsed = _extract_json(content)
-    if not parsed:
+    if not parsed or (require_species and type(parsed.get("is_cat")) is not bool):
         return None
     if parsed.get("is_cat") is False:
         non_cat = str(parsed.get("non_cat_type") or "other").lower()
@@ -263,17 +264,20 @@ def _vision_result(raw, model):
     }
 
 
-def classify_cat_crop(crop, *, allow_remote=False, timeout=None, precomputed_clip=None):
+def classify_cat_crop(crop, *, allow_remote=False, timeout=None, precomputed_clip=None, require_remote=False):
     """Return structured breed/coat/feature analysis, giving Cloud VLM decisive priority."""
     cfg = llm_config()
     if allow_remote and cfg["enabled"] and cfg["vision_model"]:
         try:
-            result = _call_vlm(crop, dict(cfg, timeout=min(cfg["timeout"], timeout)) if timeout is not None else cfg)
+            effective = dict(cfg, timeout=min(cfg["timeout"], timeout)) if timeout is not None else cfg
+            result = _call_vlm(crop, effective, require_species=require_remote)
             if result is not None:
                 return result
         except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
             pass
 
+    if require_remote:
+        return None
     if isinstance(precomputed_clip, dict) and precomputed_clip.get("coat"):
         return precomputed_clip["coat"]
 
@@ -344,7 +348,7 @@ def _make_comparison_sheet(query_crop, candidate_items):
     return sheet
 
 
-def compare_candidates_vlm(query_crop, candidate_items, *, allow_remote=False, timeout=None):
+def compare_candidates_vlm(query_crop, candidate_items, *, allow_remote=False, timeout=None, require_species=False):
     """Compare the query against all pictured identities in one provider request."""
     if not allow_remote or not candidate_items:
         return None
@@ -401,7 +405,7 @@ def compare_candidates_vlm(query_crop, candidate_items, *, allow_remote=False, t
         if isinstance(content, list):
             content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
         parsed = _extract_json(content)
-        if not parsed:
+        if not parsed or (require_species and type(parsed.get("is_cat")) is not bool):
             return None
         if parsed.get("is_cat") is False:
             return {
@@ -429,7 +433,8 @@ def compare_candidates_vlm(query_crop, candidate_items, *, allow_remote=False, t
         if verdict == "same_cat" and idx is None:
             verdict = "uncertain"
         try:
-            conf = max(0.0, min(1.0, float(parsed.get("confidence", 0.5))))
+            conf = float(parsed.get("confidence", 0.5))
+            conf = max(0.0, min(1.0, conf)) if math.isfinite(conf) else 0.5
         except (TypeError, ValueError):
             conf = 0.5
 

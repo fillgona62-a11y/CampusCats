@@ -84,16 +84,9 @@ function identityEstimateCard(estimate) {
 
 function aiProfileCard(ai) {
     if (!ai) return '';
-    const sourceTag = ai.source === 'vlm'
-        ? '云端外观分析'
-        : ai.source === 'local_assist'
-            ? '本地毛色辅助（不作最终品种判定）'
-            : ai.source === 'local_clip'
-                ? '本地深度模型辅助'
-                : '本地颜色初判';
     const neuter = ai.neutered_hint === 'yes' ? '疑似可见剪耳绝育标记' : ai.neutered_hint === 'no' ? '未见明显剪耳' : '';
     const chips = [...(ai.features || []), ...(neuter ? [neuter] : [])];
-    return `<div class="ai-profile-card"><div class="ai-profile-head"><strong>品种与花色识别</strong><span class="ai-tag">${sourceTag}</span></div>
+    return `<div class="ai-profile-card"><div class="ai-profile-head"><strong>品种与花色参考</strong><span class="ai-tag">联合识别</span></div>
     <p><strong>推测品种：</strong>${esc(ai.breed || '未知')}　<strong>花色：</strong>${esc(ai.coat || '待补充')}</p>
     ${chips.length ? `<div class="ai-chips">${chips.map(c => `<span>${esc(c)}</span>`).join('')}</div>` : ''}
     ${ai.summary ? `<p class="hint">${esc(ai.summary)}</p>` : ''}</div>`;
@@ -103,12 +96,12 @@ export function capturePage(main, onSuccess, {saveLocal, draft, reference, looku
     const description = lookupOnly ? '拍照或选图后会联网比对校园图鉴，并查看花色初判。' :
         saveLocal ? '可将照片存为本机草稿，也可以点「照片查查」联网比对。' : '拍一张清楚的照片，先看看校园图鉴里有没有它。';
     main.innerHTML = `<div class="journal-layout journal-record">
-    <div class="journal-topline">${back(reference ? '#journal/' + Number(reference.id) : '#home', reference ? '猫咪日记' : '校园日记')}</div>
+    <div class="journal-topline">${back(draft ? '#device' : reference ? '#journal/' + Number(reference.id) : '#home', draft ? '本机草稿' : reference ? '猫咪日记' : '返回首页')}</div>
     ${head(title, reference ? '' : description)}
     <section class="surface record-camera">
     ${reference ? `<a class="record-reference" href="#journal/${Number(reference.id)}">${img(reference.thumbnail_url, '', 'class="journal-avatar"')}<div><span>参考档案</span><strong>${esc(reference.name)}</strong></div>${icon('chevron')}</a>` : ''}
     <p>尽量拍清脸部或侧身花纹。同框时，可以分别框出每只猫。</p>
-    <label class="hint" id="cloud-option" hidden><input type="checkbox" id="use-cloud"> 用云端辨认猫，发送本次取景和已审核参考照</label>
+    ${saveLocal ? '' : '<label class="hint"><input type="checkbox" id="use-cloud" checked> 联合识别会向云端发送本次照片和相关已审核参考照</label>'}
     <div class="actions"><button type="button" class="btn" id="live-start">${icon('camera')}打开相机</button><button type="button" class="btn light" id="choose">${icon('image')}从相册选取</button></div>
     <input id="file" type="file" accept="image/*" hidden><input id="native" type="file" accept="image/*" capture="environment" hidden>
     <div id="live-panel" hidden><hr class="divider"><video class="live" id="viewfinder" autoplay muted playsinline></video><p id="live-quality" class="advice" role="status"></p><div class="actions"><button id="shutter" class="btn">拍下并查一查</button><button id="live-stop" class="btn light">关闭相机</button></div></div>
@@ -139,9 +132,9 @@ export function capturePage(main, onSuccess, {saveLocal, draft, reference, looku
         if (!draft?.area) form.elements.area.value = prefillArea;
     }
     let stream = null, monitor = null, disposed = false, photo = '', frame = null, boxes = [], suggestions = [], start = null, requestId = newRequestId(), revision = 0, acquire = 0, fileVersion = 0;
-    let gps = null, areaManuallyEdited = false, hasCloudVision = false, supportsBoxModes = false;
-    let pendingDecision = null, awaitingReview = false, nextMode = 'manual';
-    let reviewedForSighting = false, cloudDecisions = null;
+    let gps = null, areaManuallyEdited = false;
+    let pendingDecision = null;
+    let automaticEligible = false;
     async function requestLocation(force = false) {
         if (lookupOnly || disposed) return;
         const geoEl = $('#geo-status');
@@ -209,10 +202,7 @@ export function capturePage(main, onSuccess, {saveLocal, draft, reference, looku
     function update() {
         revision++;
         pendingDecision = null;
-        reviewedForSighting = false;
-        cloudDecisions = null;
-        awaitingReview = false;
-        nextMode = 'manual';
+        automaticEligible = false;
         requestId = newRequestId();
         suggestions = [];
         $('#results').replaceChildren();
@@ -221,51 +211,10 @@ export function capturePage(main, onSuccess, {saveLocal, draft, reference, looku
         if (submitBtn) submitBtn.disabled = false;
         $('#lookup-status').textContent = '';
         setDrawing(false);
-        $('#quality').textContent = targets().map((box, i) => `猫 ${i + 1} · ${qualityHints(frame, box).join(' ') || '画面初检通过，可对照脸部和侧身花纹。'}`).join('　');
+        $('#quality').textContent = '';
     }
-    async function autoDetectAndIdentify(version) {
-        if (saveLocal && !navigator.onLine) return;
-        if (supportsBoxModes && !saveLocal) {
-            await identify('auto');
-            return;
-        }
-        const feedback = $('#lookup-status');
-        feedback.textContent = '正在自动检测画面中的猫猫…';
-        let noCatDetected = false;
-        try {
-            const detPhoto = resizedDataUrl(frame, 800, 0.78) || photo;
-            const det = await api('/detect', { photo: detPhoto });
-            if (disposed || version !== revision) return;
-            if (det?.boxes?.length) {
-                boxes = det.boxes.slice(0, 8);
-                draw();
-                $('#undo').hidden = !boxes.length;
-                $('#mark-toggle').textContent = boxes.length ? '再框一只' : '框选同框猫';
-                $('#mark-help').textContent = boxes.length > 1
-                    ? `已自动框出同框的 ${boxes.length} 只猫，将逐只比对档案与识别品种。`
-                    : `已自动框出 1 只猫，可直接查重或手动调整。`;
-                $('#quality').textContent = targets().map((box, i) => `猫 ${i + 1} · ${qualityHints(frame, box).join(' ') || '画面初检通过，可对照脸部和侧身花纹。'}`).join('　');
-            } else if (det?.detector_enabled) {
-                noCatDetected = true;
-                const subjectMsg = det.non_cat_type === 'person'
-                    ? '画面识别为人像且未检测到猫咪，已拦截误识别与花色匹配。'
-                    : det.non_cat_type === 'dog'
-                        ? '画面识别为犬类而非猫咪，已拦截误识别。'
-                        : '画面中未识别到猫（可能是人像、景物或猫体过小被遮挡），已跳过花色与档案匹配。';
-                $('#mark-help').textContent = '未在画面中检测到猫。如远景中确实有猫，请点「框选同框猫」手动框出猫咪位置。';
-                $('#results').innerHTML = `<hr class="divider"><section class="sheet"><div class="record-box danger"><span class="record-badge danger">未检测到猫咪</span><p>${esc(subjectMsg)}如果照片局部确实有猫，请手动框选猫身后再点「照片查查」。</p></div></section>`;
-                const submitBtn = form.querySelector('[type=submit]');
-                if (submitBtn && !saveLocal) submitBtn.disabled = true;
-                feedback.textContent = '';
-            }
-        } catch {
-            // Fall back silently to full-frame / manual box
-        }
-        if (!noCatDetected && !saveLocal && !disposed && version === revision) {
-            await identify();
-        } else if (feedback.textContent.startsWith('正在自动检测')) {
-            feedback.textContent = '';
-        }
+    function autoDetectAndIdentify(version) {
+        if (!saveLocal && !disposed && version === revision && $('#use-cloud').checked) return identify('auto');
     }
     function useFrame(next) {
         frame = next;
@@ -332,44 +281,30 @@ export function capturePage(main, onSuccess, {saveLocal, draft, reference, looku
             window.dispatchEvent(new CustomEvent('campuscats:ask-agent', { detail: { prompt } }));
         });
     }
-    function showNoBoxes(result, mode) {
-        awaitingReview = true;
-        const label = result.non_cat_type === 'dog' ? '初筛看到的是狗。' :
-            result.non_cat_type === 'person' ? '初筛看到的是人。' : '初筛没有框出猫。';
-        $('#quality').textContent = mode === 'cloud_review' ? '云端也没有找到清晰的猫。' : label;
-        $('#mark-help').textContent = '照片里确实有猫时，可以直接框出它的位置。';
-        $('#results').replaceChildren();
-        const submit = form.querySelector('[type=submit]');
-        if (submit && !saveLocal) submit.disabled = true;
-        if (hasCloudVision && mode !== 'cloud_review') {
-            const review = document.createElement('button');
-            review.type = 'button';
-            review.className = 'btn light';
-            review.textContent = '发送整张照片，让云端再看一次';
-            review.onclick = () => identify('cloud_review');
-            $('#results').append(review);
-        }
+    function showUnclear() {
+        $('#results').innerHTML = '<p class="advice">暂时无法确认。可以手动框选主体，或换一张更清楚的照片再试。</p>';
     }
     async function identify(mode = 'manual') {
-        if (!frame || pendingDecision === revision) return;
+        if (saveLocal || !frame || pendingDecision === revision) return;
+        const feedback = $('#lookup-status');
+        if (!$('#use-cloud').checked) {
+            feedback.textContent = '勾选照片发送许可后即可进行联合识别。';
+            return;
+        }
         const version = revision;
         pendingDecision = version;
-        nextMode = mode;
         const area = form.elements.area.value.trim();
-        const forSighting = mode === 'cloud_review' && !lookupOnly && !saveLocal;
-        const idPhoto = forSighting ? photo : resizedDataUrl(frame, 1024, 0.82) || photo;
-        const payload = { photo: idPhoto, boxes: targets(), area, cloud_photo: mode === 'cloud_review' || $('#use-cloud').checked };
-        if (mode !== 'manual') payload.box_mode = mode;
-        if (forSighting) payload.for_sighting = true;
-        const feedback = $('#lookup-status');
+        const idPhoto = resizedDataUrl(frame, 1024, 0.82) || photo;
+        const payload = { photo: idPhoto, boxes: targets(), area, box_mode: mode, cloud_photo: true, require_combined: true };
         const trigger = $('#identify');
         trigger.disabled = true;
         const submit = form.querySelector('[type=submit]');
-        let blockSubmission = awaitingReview || submit.disabled;
-        if (!saveLocal) submit.disabled = true;
-        const review = $('#results button');
-        if (awaitingReview && review) review.disabled = true;
-        feedback.textContent = mode === 'cloud_review' ? '正在用整张照片复核…' : '正在查找猫和相似档案…';
+        let blockSubmission = submit.disabled;
+        submit.disabled = true;
+        $('#results').replaceChildren();
+        suggestions = [];
+        automaticEligible = false;
+        feedback.textContent = '正在联合识别…';
         const slow = setTimeout(() => {
             if (!disposed && version === revision)
                 feedback.textContent = lookupOnly ? '仍在辨认，多只猫可能需要更久。' : '仍在辨认，可以继续填写目击信息。';
@@ -377,40 +312,30 @@ export function capturePage(main, onSuccess, {saveLocal, draft, reference, looku
         try {
             const result = await api('/identify', payload);
             if (disposed || version !== revision) return;
+            if (result.combined !== true) throw new Error('联合识别暂不可用，请稍后重试。');
             if (Array.isArray(result.detected_boxes)) {
                 boxes = result.detected_boxes;
-                draw();
                 setDrawing(false);
-                if (!boxes.length && !result.results?.length) {
-                    blockSubmission = true;
-                    showNoBoxes(result, mode);
-                    feedback.textContent = '';
-                    return;
-                }
-                if (boxes.length) {
-                    $('#mark-help').textContent = `已框出 ${boxes.length} 只猫，可以手动调整。`;
-                    $('#quality').textContent = boxes.map((box, i) => `猫 ${i + 1} · ${qualityHints(frame, box).join(' ') || '画面清晰'}`).join('　');
-                }
             }
-            if (!result?.results?.length) throw new Error('未取得识别结果，请再查一次。');
-            awaitingReview = false;
-            reviewedForSighting = result.reviewed_for_sighting === true || reviewedForSighting;
-            cloudDecisions = payload.cloud_photo ? result.results.map(r =>
-                r.vlm_compare?.verdict === 'same_cat' && r.record_status?.status === 'possible_match'
-                    ? r.record_status.top_cat_id : null) : null;
-            nextMode = 'manual';
+            if (!result.results.length || result.results.every(r => r.not_cat)) {
+                blockSubmission = true;
+                showUnclear();
+                feedback.textContent = '';
+                return;
+            }
             blockSubmission = result.results.some(r => r.not_cat);
+            automaticEligible = !blockSubmission && result.results.every(r =>
+                ['possible_match', 'no_candidate', 'no_reference'].includes(r.record_status?.status));
             previewResults(result);
             feedback.textContent = '';
         } catch (error) {
-            if (!disposed && version === revision) feedback.textContent = error.message;
+            if (!disposed && version === revision) feedback.textContent = '联合识别暂不可用，请稍后重试。';
         } finally {
             clearTimeout(slow);
             if (!disposed && version === revision) {
                 pendingDecision = null;
-                trigger.disabled = awaitingReview;
-                if (!saveLocal) submit.disabled = blockSubmission;
-                if (review) review.disabled = false;
+                trigger.disabled = false;
+                submit.disabled = blockSubmission;
             }
         }
     }
@@ -421,17 +346,6 @@ export function capturePage(main, onSuccess, {saveLocal, draft, reference, looku
         form.querySelector('[type=submit]').textContent = '保存到本机';
         $('#shutter').textContent = '拍下照片';
     }
-    api('/agent/status').then(status => {
-        if (!disposed) {
-            supportsBoxModes = status.photo_box_modes === true;
-            hasCloudVision = status.vision_mode === 'vlm';
-            $('#cloud-option').hidden = !hasCloudVision;
-            if (hasCloudVision) {
-                try { $('#use-cloud').checked = sessionStorage.getItem('campuscats:cloud-photo') !== 'off'; }
-                catch { $('#use-cloud').checked = true; }
-            }
-        }
-    }).catch(() => {});
     if (!lookupOnly) {
         api('/areas').then(res => {
             if (!disposed && res?.areas?.length) {
@@ -439,11 +353,18 @@ export function capturePage(main, onSuccess, {saveLocal, draft, reference, looku
             }
         }).catch(() => {});
     }
-    $('#use-cloud').onchange = () => {
-        try { sessionStorage.setItem('campuscats:cloud-photo', $('#use-cloud').checked ? 'on' : 'off'); }
-        catch { /* The choice still applies on this page. */ }
-    };
-    $('#identify').onclick = () => identify(nextMode);
+    const consent = $('#use-cloud');
+    if (consent) {
+        try { consent.checked = sessionStorage.getItem('campuscats:cloud-photo') !== 'off'; }
+        catch { /* Consent still applies to this page. */ }
+        consent.onchange = () => {
+            try { sessionStorage.setItem('campuscats:cloud-photo', consent.checked ? 'on' : 'off'); }
+            catch { /* Consent still applies to this page. */ }
+            if (!consent.checked && frame) update();
+        };
+    }
+    $('#identify').onclick = () => identify(boxes.length ? 'manual' : 'auto');
+    if (saveLocal) $('#identify').hidden = true;
     $('#locate-btn')?.addEventListener('click', () => requestLocation(true));
     form.elements.area?.addEventListener('input', () => { areaManuallyEdited = true; });
     const point = e => {
@@ -583,15 +504,9 @@ export function capturePage(main, onSuccess, {saveLocal, draft, reference, looku
                 photo, boxes: selectedBoxes, area: form.elements.area.value.trim(), note: form.elements.note.value.trim(), request_id: requestId, observed_at: observed.toISOString(),
                 suggested_cat_ids: selectedBoxes.map((_, i) => suggestions[i] ?? referenceId),
                 ...(!saveLocal && form.elements.community.checked ? {community: true} : {}),
-                automatic: form.elements.automatic.checked && !reviewedForSighting,
+                automatic: form.elements.automatic.checked && (Boolean(saveLocal) || automaticEligible),
                 ...(gps ? { latitude: gps.latitude, longitude: gps.longitude, location_accuracy: gps.location_accuracy } : {})
             };
-            if (reviewedForSighting) payload.reviewed_photo = true;
-            if (!payload.community && cloudDecisions && payload.automatic) {
-                payload.automatic = cloudDecisions.every((id, i) => id && (!suggestions[i] || suggestions[i] === id))
-                    && new Set(cloudDecisions).size === cloudDecisions.length;
-                if (payload.automatic) payload.suggested_cat_ids = cloudDecisions;
-            }
             if (saveLocal) {
                 const result = await saveLocal(payload);
                 if (!disposed) onSuccess(result);

@@ -241,6 +241,29 @@ class UpgradeFeatureTests(unittest.TestCase):
         self.assertEqual(reply["mode"], "local_fallback")
         self.assertEqual(reply["identification"]["results"][0]["ai_profile"]["breed"],"未知")
 
+    def test_agent_combined_photo_requires_final_identification(self):
+        photo = self.orange_cat_photo()
+        data = {"photo": photo, "cloud_photo": True, "require_combined": True}
+        box = [0, 0, 1, 1]
+        scan = {"cats": [{"box": box}], "evaluated": True}
+        profile = {"source": "vlm", "is_cat": True, "breed": "未知", "coat": "橘白"}
+        with mock.patch("ai_vision.has_cloud_vlm", return_value=True), \
+             mock.patch("detector.inspect_image_subjects", return_value=scan), \
+             mock.patch("detector.is_enabled", return_value=True), \
+             mock.patch("ai_vision._call_vlm", return_value=profile) as recognize, \
+             mock.patch("ai_vision.llm_config", return_value={"enabled":True,"vision_model":"test","timeout":10}), \
+             mock.patch("agent._call_chat_llm") as generate_reply:
+            reply = self.call("/api/agent/chat", data)[0]
+            self.assertEqual(reply["mode"], "combined_photo")
+            self.assertTrue(reply["identification"]["combined"])
+            self.assertIn("橘白", reply["reply"])
+            self.assertNotIn("本地花色", reply["reply"])
+            recognize.return_value = None
+            failure = self.call("/api/agent/chat", data, expected=502)[0]
+            self.assertIn("暂不可用", failure["error"])
+            self.assertNotIn("identification", failure)
+            generate_reply.assert_not_called()
+
     def test_agent_llm_tool_calling_loop(self):
         cid = self.seed_cat("奶牛学长", "三食堂", self.black_white_photo())
         first_turn = {
