@@ -240,7 +240,7 @@ class App:
         if path == "/api/areas":
             return known_areas(db)
         if path == "/api/app/version":
-            v_code, v_name = 11, "0.6.4"
+            v_code, v_name = 12, "0.6.5"
             manifest = HERE.parent / "mobile" / "android" / "AndroidManifest.xml"
             if manifest.is_file():
                 m_txt = manifest.read_text(encoding="utf-8")
@@ -254,7 +254,7 @@ class App:
                 "version_code": v_code,
                 "version_name": v_name,
                 "apk_url": "/downloads/CampusCats-Android.apk",
-                "notes": "应用更名为琴园有猫，新增论坛投票、新猫命名和账号徽章。若安装时提示签名不一致，请先联网提交本机草稿，再卸载旧版并安装。",
+                "notes": "新增校园猫日记与投稿预览，改进地图和旧版站点的兼容性。若安装时提示签名不一致，请先联网提交本机草稿，再卸载旧版并安装。",
             }
         if path == "/api/map/config":
             return {

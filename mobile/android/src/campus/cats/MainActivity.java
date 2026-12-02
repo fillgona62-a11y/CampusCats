@@ -18,13 +18,19 @@ import android.webkit.*;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 import java.io.*;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
     private static final String ENTRY = "/_app/index.html";
     private static final int CAMERA = 11, PICK = 12, EXPORT = 13, TAKE = 14, LOCATION = 15;
     private WebView web;
-    private Uri origin, captureUri;
+    private volatile Uri origin;
+    private Uri captureUri;
     private PermissionRequest cameraRequest;
     private GeolocationPermissions.Callback geoCallback;
     private String geoOrigin;
@@ -32,7 +38,19 @@ public final class MainActivity extends Activity {
     private File exportFile;
     private boolean systemCamera;
     private volatile long hotOfflineUntil = 0L;
+    private volatile HotShell hotShell;
     private volatile boolean updatingApk = false;
+    private long bundledVersion;
+
+    private static final class HotShell {
+        final Uri origin;
+        final long version;
+
+        HotShell(Uri origin, long version) {
+            this.origin = origin;
+            this.version = version;
+        }
+    }
 
     private Uri defaultOrigin() {
         return Uri.parse(getString(getResources().getIdentifier("campus_origin", "string", getPackageName())));
@@ -57,6 +75,7 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         origin = resolveOrigin();
+        bundledVersion = getPackageVersion();
         web = new WebView(this);
         boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         int surfaceColor = night ? Color.rgb(15, 31, 27) : Color.rgb(247, 246, 238);
@@ -95,7 +114,10 @@ public final class MainActivity extends Activity {
     }
 
     private boolean trusted(Uri url) {
-        return url != null && "https".equals(url.getScheme()) && origin.getEncodedAuthority().equals(url.getEncodedAuthority());
+        return trusted(url, origin);
+    }
+    private static boolean trusted(Uri url, Uri expectedOrigin) {
+        return url != null && "https".equals(url.getScheme()) && expectedOrigin.getEncodedAuthority().equals(url.getEncodedAuthority());
     }
     private static boolean isAmapHost(Uri url) {
         if (url == null || !"https".equalsIgnoreCase(url.getScheme())) return false;
@@ -116,10 +138,12 @@ public final class MainActivity extends Activity {
         }
         @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
             Uri uri = request.getUrl();
+            Uri webOrigin = origin;
             if (!request.isForMainFrame() && isAmapHost(uri)) return null;
             String path = uri.getEncodedPath();
-            if (!trusted(uri) || path == null) return missing();
-            if (!request.isForMainFrame() && (path.startsWith("/api/") || path.startsWith("/media/"))) return null;
+            if (!trusted(uri, webOrigin) || path == null) return missing();
+            if (!request.isForMainFrame() && (path.startsWith("/api/") || path.startsWith("/media/")
+                    || path.startsWith("/_AMapService/"))) return null;
             String name = ENTRY.equals(path) ? "index.html" : path.substring(1);
             if (!"GET".equals(request.getMethod()) || !name.matches("(?:assets/)?[A-Za-z0-9_-]+\\.[A-Za-z0-9]+")) return missing();
             String mime;
@@ -131,7 +155,7 @@ public final class MainActivity extends Activity {
             else if (name.endsWith(".webmanifest")) mime = "application/manifest+json";
             else return missing();
             try {
-                InputStream stream = openWebResource(name);
+                InputStream stream = openWebResource(webOrigin, name);
                 WebResourceResponse res = new WebResourceResponse(mime, mime.startsWith("image/") ? null : "UTF-8", stream);
                 if (name.equals("index.html")) {
                     java.util.Map<String, String> hdrs = new java.util.HashMap<>();
@@ -145,56 +169,90 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private InputStream openWebResource(String name) throws IOException {
+    private byte[] fetchWebResource(Uri webOrigin, String name) throws IOException {
+        HttpURLConnection conn = (HttpURLConnection) new URL(webOrigin + "/" + name).openConnection();
+        try {
+            conn.setConnectTimeout(2500);
+            conn.setReadTimeout(4000);
+            conn.setUseCaches(false);
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestProperty("Cache-Control", "no-cache");
+            if (conn.getResponseCode() != 200) return new byte[0];
+            try (InputStream in = conn.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                return out.toByteArray();
+            }
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private InputStream openWebResource(Uri webOrigin, String name) throws IOException {
         if ("android-files.js".equals(name)) {
             return getAssets().open(name);
         }
-        File hotDir = new File(getCacheDir(), "web_hot");
-        File cached = new File(hotDir, name);
-        if (System.currentTimeMillis() >= hotOfflineUntil) {
-            java.net.HttpURLConnection conn = null;
+        if ("index.html".equals(name)) {
+            hotShell = null;
+            hotOfflineUntil = 0L;
             try {
-                java.net.URL url = new java.net.URL(origin.toString() + "/" + name);
-                conn = (java.net.HttpURLConnection) url.openConnection();
-                conn.setConnectTimeout(2500);
-                conn.setReadTimeout(4000);
-                conn.setUseCaches(false);
-                conn.setRequestProperty("Cache-Control", "no-cache");
-                if (conn.getResponseCode() == 200) {
-                    ByteArrayOutputStream out = new ByteArrayOutputStream();
-                    try (InputStream in = conn.getInputStream()) {
-                        byte[] buf = new byte[16384];
-                        int n;
-                        while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
-                    }
-                    byte[] data = out.toByteArray();
-                    if ("index.html".equals(name)) {
-                        String html = new String(data, "UTF-8");
+                // A previous server deployment must never replace the newer bundled shell.
+                byte[] versionData = fetchWebResource(webOrigin, "api/app/version");
+                long version = new JSONObject(new String(versionData, StandardCharsets.UTF_8)).optLong("version_code");
+                if (version >= bundledVersion && version > 0) {
+                    String html = new String(fetchWebResource(webOrigin, name), StandardCharsets.UTF_8);
+                    if (!html.isEmpty() && origin.equals(webOrigin)) {
                         if (!html.contains("android-files.js")) {
                             html = html.replace("</head>", "<script type=\"module\" src=\"/android-files.js\"></script></head>");
-                            data = html.getBytes("UTF-8");
                         }
+                        hotShell = new HotShell(webOrigin, version);
+                        return new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8));
                     }
-                    if (data.length > 0) {
-                        File parent = cached.getParentFile();
-                        if (parent != null && (parent.isDirectory() || parent.mkdirs())) {
-                            File tmp = new File(parent, cached.getName() + ".tmp");
-                            try (FileOutputStream fos = new FileOutputStream(tmp)) { fos.write(data); }
+                }
+            } catch (IOException | JSONException ignored) {
+                // The complete shell shipped in the APK is available offline.
+            }
+            return getAssets().open(name);
+        }
+        HotShell shell = hotShell;
+        if (shell == null || !shell.origin.equals(webOrigin)) return getAssets().open(name);
+
+        File hotDir = new File(getCacheDir(), "web_hot/" + Uri.encode(webOrigin.toString()) + "/" + shell.version);
+        File cached = new File(hotDir, name);
+        if (System.currentTimeMillis() >= hotOfflineUntil) {
+            try {
+                byte[] data = fetchWebResource(webOrigin, name);
+                if (data.length > 0) {
+                    File parent = cached.getParentFile();
+                    if (parent.isDirectory() || parent.mkdirs()) {
+                        File tmp = File.createTempFile("asset-", ".tmp", parent);
+                        try {
+                            try (FileOutputStream out = new FileOutputStream(tmp)) { out.write(data); }
                             tmp.renameTo(cached);
+                        } finally {
+                            tmp.delete();
                         }
-                        return new ByteArrayInputStream(data);
                     }
+                    return new ByteArrayInputStream(data);
                 }
             } catch (IOException ignored) {
                 hotOfflineUntil = System.currentTimeMillis() + 30000L;
-            } finally {
-                if (conn != null) conn.disconnect();
             }
         }
         if (cached.isFile() && cached.length() > 0) {
             return new FileInputStream(cached);
         }
         return getAssets().open(name);
+    }
+
+    private long getPackageVersion() {
+        try {
+            android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return android.os.Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
+        } catch (PackageManager.NameNotFoundException ex) {
+            return Long.MAX_VALUE;
+        }
     }
 
     private String appInfoJson() {
