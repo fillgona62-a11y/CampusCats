@@ -145,6 +145,39 @@ def stats(db, cats):
             "pending": db.execute("SELECT count(*) FROM sightings WHERE status='pending'").fetchone()[0]}
 
 
+def journal_feed(db, uid=None):
+    select = """
+        SELECT s.id,s.cat_id,c.name AS cat_name,f.observed_at,f.area,f.note
+        FROM sightings s JOIN frames f ON f.id=s.frame_id JOIN cats c ON c.id=s.cat_id
+        WHERE s.status='confirmed'
+    """
+    order = " ORDER BY f.observed_at DESC,s.id DESC"
+    recent = [dict(row) for row in db.execute(select + order + " LIMIT 16")]
+    result = {"recent": recent, "favorite": None}
+    if uid is not None:
+        latest = db.execute(select + """
+            AND EXISTS (SELECT 1 FROM cat_favorites b WHERE b.user_id=? AND b.cat_id=c.id)
+        """ + order + " LIMIT 1", (uid,)).fetchone()
+        if latest:
+            result["favorite"] = dict(latest)
+        result["favorite_ids"] = [row[0] for row in db.execute(
+            "SELECT cat_id FROM cat_favorites WHERE user_id=?", (uid,)
+        )]
+    return result
+
+
+def save_favorite(db, uid, cid, saved):
+    if not isinstance(saved, bool):
+        raise Problem("请选择收藏或取消收藏。")
+    db.execute("BEGIN IMMEDIATE")
+    if saved:
+        one(db, "SELECT 1 FROM sightings WHERE cat_id=? AND status='confirmed' LIMIT 1", cid)
+        db.execute("INSERT OR IGNORE INTO cat_favorites(user_id,cat_id) VALUES(?,?)", (uid, cid))
+    else:
+        db.execute("DELETE FROM cat_favorites WHERE user_id=? AND cat_id=?", (uid, cid))
+    return {"saved": saved}
+
+
 SIGHTING_QUERY = """
  SELECT s.id,s.box,s.analysis,s.status,s.cat_id,s.suggested_cat_id,c.name AS cat_name,
         CASE WHEN a.sighting_id IS NOT NULL THEN 'automatic'
@@ -919,6 +952,10 @@ def merge_cats(db, actor, source_id, body):
             (target_id, src["name"], actor),
         )
     db.execute("DELETE FROM aliases WHERE cat_id=?", (source_id,))
+    db.execute(
+        "INSERT OR IGNORE INTO cat_favorites(user_id,cat_id) SELECT user_id,? FROM cat_favorites WHERE cat_id=?",
+        (target_id, source_id),
+    )
     db.execute("DELETE FROM cats WHERE id=?", (source_id,))
     audit(db, actor, "identity", target_id, {"merged_from": src}, {"target_id": target_id}, reason)
     return {"ok": True, "target_id": target_id}

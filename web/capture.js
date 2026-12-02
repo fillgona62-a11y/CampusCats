@@ -1,4 +1,4 @@
-import { api, btn, busy, esc, head, icon, img, notice } from './ui.js';
+import { api, back, busy, esc, head, icon, img, notice } from './ui.js';
 import { locateAccurate, nearestSyluLandmark, reverseGeocodeAmap } from './campus-map.js';
 const maximumSide = 1600;
 const fullBox = [0, 0, 1, 1];
@@ -98,27 +98,38 @@ function aiProfileCard(ai) {
     ${chips.length ? `<div class="ai-chips">${chips.map(c => `<span>${esc(c)}</span>`).join('')}</div>` : ''}
     ${ai.summary ? `<p class="hint">${esc(ai.summary)}</p>` : ''}</div>`;
 }
-export function capturePage(main, onSuccess, {saveLocal, draft, lookupOnly = false} = {}) {
-    const title = lookupOnly ? '照片查查' : saveLocal ? '拍照记录' : '记录目击';
+export function capturePage(main, onSuccess, {saveLocal, draft, reference, lookupOnly = false} = {}) {
+    const title = lookupOnly ? '照片查查' : reference ? '补一条日记' : '拍照记录';
     const description = lookupOnly ? '拍照或选图后会联网比对校园图鉴，并查看花色初判。' :
         saveLocal ? '可将照片存为本机草稿，也可以点「照片查查」联网比对。' : '拍一张清楚的照片，先看看校园图鉴里有没有它。';
-    main.innerHTML = `<div class="narrow">${head(title, description)}
-    <section class="surface"><h2>拍摄或选取照片</h2><p>尽量让脸部或侧身花纹入镜。同框时，可以在照片上把每只猫分别框出来。</p>
+    main.innerHTML = `<div class="journal-layout journal-record">
+    <div class="journal-topline">${back(reference ? '#journal/' + Number(reference.id) : '#home', reference ? '猫咪日记' : '校园日记')}</div>
+    ${head(title, reference ? '' : description)}
+    <section class="surface record-camera">
+    ${reference ? `<a class="record-reference" href="#journal/${Number(reference.id)}">${img(reference.thumbnail_url, '', 'class="journal-avatar"')}<div><span>参考档案</span><strong>${esc(reference.name)}</strong></div>${icon('chevron')}</a>` : ''}
+    <p>尽量拍清脸部或侧身花纹。同框时，可以分别框出每只猫。</p>
     <label class="hint" id="cloud-option" hidden><input type="checkbox" id="use-cloud"> 用云端辨认猫，发送本次取景和已审核参考照</label>
     <div class="actions"><button type="button" class="btn" id="live-start">${icon('camera')}打开相机</button><button type="button" class="btn light" id="choose">${icon('image')}从相册选取</button></div>
     <input id="file" type="file" accept="image/*" hidden><input id="native" type="file" accept="image/*" capture="environment" hidden>
     <div id="live-panel" hidden><hr class="divider"><video class="live" id="viewfinder" autoplay muted playsinline></video><p id="live-quality" class="advice" role="status"></p><div class="actions"><button id="shutter" class="btn">拍下并查一查</button><button id="live-stop" class="btn light">关闭相机</button></div></div>
     <p id="file-error" class="form-error" role="alert"></p><button id="native-fallback" class="btn light" hidden>调用系统相机</button></section>
-    <form id="capture-form" class="surface" hidden><h2>目击照片</h2>
+    <form id="capture-form" class="record-form" hidden><h2>这次遇见</h2>
+    <div class="capture-stage"><div class="target-stage" id="stage" aria-describedby="mark-help"><img id="preview" alt="本次目击照片" draggable="false"><div class="mark-layer" id="marks"></div></div></div>
     <div class="mark-tools"><button type="button" class="btn light" id="mark-toggle" aria-pressed="false" aria-controls="stage">框选同框猫</button><button type="button" class="btn ghost" id="undo" hidden>撤销上一框</button></div>
     <p id="mark-help" class="hint" aria-live="polite"></p>
-    <div class="capture-stage"><div class="target-stage" id="stage" aria-describedby="mark-help"><img id="preview" alt="本次目击照片" draggable="false"><div class="mark-layer" id="marks"></div></div></div>
     <div class="advice" id="quality" role="status"></div><button type="button" class="btn light" id="identify">${icon('search')}照片查查 · 查重与花色识别</button>
-    <p id="lookup-status" role="status" class="hint"></p><div id="results" aria-live="polite"></div><div id="record-fields" ${lookupOnly ? 'hidden inert' : ''}><hr class="divider"><h2>保存这次目击</h2><label class="field"><span>校园区域</span><input name="area" list="capture-areas" required maxlength="60" placeholder="例如，图书馆（琴园环路）或 兵器博物馆 / 兵器广场"><small>优先选择已有区域名称，方便归入同一地点统计。</small></label><div class="actions" style="margin:-4px 0 10px"><button type="button" class="btn ghost" id="locate-btn">${icon('pin')}定位当前位置</button><span id="geo-status" class="hint" style="margin:0">拍照或选图时会询问位置权限以关联猫猫出现地点。</span></div><datalist id="capture-areas"></datalist>
+    <p id="lookup-status" role="status" class="hint"></p><div id="results" aria-live="polite"></div><div id="record-fields" ${lookupOnly ? 'hidden inert' : ''}><hr class="divider"><h2>补充目击信息</h2><label class="field"><span>校园区域</span><input name="area" list="capture-areas" required maxlength="60" placeholder="例如，琴园绿地"><small>填写校园区域即可。</small></label><div class="actions" style="margin:-4px 0 10px"><button type="button" class="btn ghost" id="locate-btn">${icon('pin')}定位当前位置</button><span id="geo-status" class="hint" style="margin:0">定位可用于关联出没地点。</span></div><datalist id="capture-areas"></datalist>
     <label class="field"><span>目击时间</span><input type="datetime-local" name="observed" required></label>
-    <label class="field"><span>观察备注（选填）</span><textarea name="note" maxlength="800" rows="2" placeholder="例如，左前腿有一处橘色斑纹"></textarea></label><label class="hint"><input type="checkbox" name="automatic" checked> 允许系统自动判定身份</label><p class="hint">证据充分时自动归档或建档。</p>
+    <label class="field"><span>留一句观察 <small>选填</small></span><textarea name="note" maxlength="800" rows="3" placeholder="它当时在做什么？"></textarea></label>
+    ${reference ? `<label class="record-suggestion"><input type="checkbox" name="reference" checked> 单只猫时，建议关联「${esc(reference.name)}」</label>` : ''}
+    <label class="hint"><input type="checkbox" name="automatic" checked> 允许系统自动判定身份</label><p class="hint">证据充分时自动归档或建档。</p>
     <label class="hint" id="community-option"><input type="checkbox" name="community" checked> 参加校园猫论坛辨认。身份不确定时，校内 App 账号可查看猫咪裁图并投票。</label>
-    <p class="form-error" role="alert"></p><button type="submit" class="btn">${icon('book')}提交目击</button></div></form></div>`;
+    <p class="form-error" role="alert"></p><div class="journal-dock"><button type="submit" class="btn">${icon('book')}预览投稿</button></div></div></form>
+    ${lookupOnly || saveLocal ? '' : `<dialog class="record-preview" aria-labelledby="record-preview-title">
+        <div class="record-preview-head"><h2 id="record-preview-title">公开预览</h2><button type="button" class="btn ghost" id="preview-close">返回编辑</button></div>
+        <div id="preview-details"></div><p class="form-error" role="alert"></p>
+        <button type="button" class="btn" id="preview-confirm">${icon('camera')}确认投稿</button>
+    </dialog>`}</div>`;
     const $ = selector => main.querySelector(selector), form = $('#capture-form'), stage = $('#stage'), marks = $('#marks'), video = $('#viewfinder');
     const now = new Date();
     form.elements.observed.value = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
@@ -298,12 +309,14 @@ export function capturePage(main, onSuccess, {saveLocal, draft, lookupOnly = fal
                 return;
             }
             suggestions[i] = cat.id;
+            if (form.elements.reference) form.elements.reference.checked = false;
             requestId = newRequestId();
             $(`#selection-${i}`).textContent = `提交意向 · 建议匹配「${cat.name}」，等待复核`;
         });
         $('#results').querySelectorAll('[data-clear]').forEach(b => b.onclick = () => {
             const i = Number(b.dataset.clear);
             suggestions[i] = null;
+            if (form.elements.reference) form.elements.reference.checked = false;
             form.elements.automatic.checked = false;
             requestId = newRequestId();
             $(`#selection-${i}`).textContent = '提交意向 · 待辨认';
@@ -558,14 +571,17 @@ export function capturePage(main, onSuccess, {saveLocal, draft, lookupOnly = fal
         if (lookupOnly) return;
         const submit = form.querySelector('[type=submit]');
         busy(submit, async () => {
+            if (!frame || !photo) throw new Error('请先拍照或选取照片。');
             const observed = new Date(form.elements.observed.value);
             if (Number.isNaN(observed.valueOf()) || observed.getTime() > Date.now() + 60000)
                 throw new Error('请选择已经发生的目击时间。');
             if (!form.elements.area.value.trim())
                 throw new Error('请填写校园区域。');
+            const selectedBoxes = targets();
+            const referenceId = form.elements.reference?.checked && selectedBoxes.length === 1 ? Number(reference.id) : null;
             const payload = {
-                photo, boxes: targets(), area: form.elements.area.value.trim(), note: form.elements.note.value.trim(), request_id: requestId, observed_at: observed.toISOString(),
-                suggested_cat_ids: targets().map((_, i) => suggestions[i] ?? null),
+                photo, boxes: selectedBoxes, area: form.elements.area.value.trim(), note: form.elements.note.value.trim(), request_id: requestId, observed_at: observed.toISOString(),
+                suggested_cat_ids: selectedBoxes.map((_, i) => suggestions[i] ?? referenceId),
                 ...(!saveLocal && form.elements.community.checked ? {community: true} : {}),
                 automatic: form.elements.automatic.checked && !reviewedForSighting,
                 ...(gps ? { latitude: gps.latitude, longitude: gps.longitude, location_accuracy: gps.location_accuracy } : {})
@@ -576,9 +592,37 @@ export function capturePage(main, onSuccess, {saveLocal, draft, lookupOnly = fal
                     && new Set(cloudDecisions).size === cloudDecisions.length;
                 if (payload.automatic) payload.suggested_cat_ids = cloudDecisions;
             }
-            const result = saveLocal ? await saveLocal(payload) : await api('/sightings', payload);
-            if (!disposed)
-                onSuccess(result);
+            if (saveLocal) {
+                const result = await saveLocal(payload);
+                if (!disposed) onSuccess(result);
+                return;
+            }
+            const dialog = $('.record-preview');
+            const confirm = $('#preview-confirm');
+            const close = $('#preview-close');
+            const when = observed.toLocaleString('zh-CN', {timeZone: 'Asia/Shanghai', hour12: false});
+            $('#preview-details').innerHTML = `<div class="record-preview-photos">
+                ${selectedBoxes.map((box, index) => img(cropData(frame, box), '第 ' + (index + 1) + ' 张猫咪裁图')).join('')}</div>
+                <dl><div><dt>目击时间</dt><dd>${esc(when)}</dd></div>
+                <div><dt>校园区域</dt><dd>${esc(payload.area)}</dd></div></dl>
+                ${payload.note ? `<p class="record-preview-note">${esc(payload.note)}</p>` : ''}
+                <p class="hint">身份确认后，裁图与目击信息会出现在校园日记。${payload.community ? '待辨认时，已登录用户可在论坛查看裁图并投票。' : ''}${gps ? '本次记录附有定位，确认后可能在地图显示。' : ''}</p>`;
+            dialog.querySelector('.form-error').textContent = '';
+            close.onclick = () => dialog.close();
+            dialog.oncancel = event => { if (confirm.disabled) event.preventDefault(); };
+            confirm.onclick = () => busy(confirm, async () => {
+                close.disabled = true;
+                try {
+                    const result = await api('/sightings', payload);
+                    if (!disposed) {
+                        dialog.close();
+                        onSuccess(result);
+                    }
+                } finally {
+                    close.disabled = false;
+                }
+            }, dialog);
+            dialog.showModal();
         }, form);
     };
     if (draft) {

@@ -10,6 +10,8 @@ const paths = {
     focus: 'M3 8V3h5m8 0h5v5m0 8v5h-5m-8 0H3v-5 M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0z',
     review: 'M5 4h14v16H5z M8 12l3 3 5-6', leaf: 'M4 19C2 8 12 5 21 3c-1 12-5 17-14 15 M4 21l11-12',
     image: 'M3 3h18v18H3z M3 17l5-5 4 4 4-6 5 7 M9 8h.1',
+    chevron: 'm9 5 7 7-7 7',
+    bookmark: 'M6 4h12v17l-6-4-6 4z',
 };
 export function icon(name) {
     return `<svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="${paths[name] || paths.cat}"/></svg>`;
@@ -139,9 +141,9 @@ export function catSearchText(cat) {
     ].filter(Boolean).join(' ').toLowerCase();
 }
 
-export function card(cat) {
+export function card(cat, target) {
     const badges = catTags(cat);
-    return `<a class="cat-card" href="#cat/${Number(cat.id)}"><div class="card-media">${img(cat.thumbnail_url || cat.photo_url, cat.name, 'loading="lazy"')}${badges ? `<div class="card-badges">${badges}</div>` : ''}<div class="card-overlay"><h3>${esc(cat.name)}</h3><p class="card-sub">${esc(cat.coat || '花色待补')} · <strong>${Number(cat.sightings)}</strong> 次目击</p><p class="meta">${icon('pin')}${esc(cat.area || '区域待补')}</p></div></div></a>`;
+    return `<a class="cat-card" href="#${target === 'journal' ? 'journal' : 'cat'}/${Number(cat.id)}"><div class="card-media">${img(cat.thumbnail_url || cat.photo_url, cat.name, 'loading="lazy"')}${badges ? `<div class="card-badges">${badges}</div>` : ''}<div class="card-overlay"><h3>${esc(cat.name)}</h3><p class="card-sub">${esc(cat.coat || '花色待补')} · <strong>${Number(cat.sightings)}</strong> 次目击</p><p class="meta">${icon('pin')}${esc(cat.area || '区域待补')}</p></div></div></a>`;
 }
 export function candidates(s) {
     return (s.candidates || []).length ? `<p class="hint">按框内花色、明暗和纹理列出相似档案，仍需核对脸部和四肢的花纹。</p><div class="gallery">${s.candidates.map(card).join('')}</div>` : `<p class="hint">暂无可比对的候选。可以保留待辨认，等有清晰照片再核对。</p>`;

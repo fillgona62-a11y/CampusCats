@@ -21,9 +21,9 @@ import community
 import providers
 import surveys
 import agent
-from catalog import (SIGHTING_QUERY, audit, catalog, connect, detect_photo, encounter_receipt, map_sightings, field, identify, integer,
+from catalog import (SIGHTING_QUERY, audit, catalog, connect, detect_photo, encounter_receipt, map_sightings, field, identify, integer, journal_feed,
                      known_areas, manage_areas, merge_cats, migrate, one, personal_album, reunions,
-                     review_breed, review_identity, revision, serialize, similar_pending, stats,
+                     review_breed, review_identity, revision, save_favorite, serialize, similar_pending, stats,
                      update_cat_profile, upload)
 from media import Problem
 
@@ -79,6 +79,7 @@ def delete_account(db, media_dir, uid, body):
         "JOIN frames f ON f.id=s.frame_id WHERE f.user_id=? UNION SELECT t.image FROM thumbnails t "
         "JOIN sightings s ON s.id=t.sighting_id JOIN frames f ON f.id=s.frame_id WHERE f.user_id=?", (uid,uid,uid))]
     db.execute("DELETE FROM sessions WHERE user_id=?",(uid,))
+    db.execute("DELETE FROM cat_favorites WHERE user_id=?",(uid,))
     db.execute("DELETE FROM community_votes WHERE user_id=? AND sighting_id IN (SELECT sighting_id FROM community_topics WHERE state='poll')", (uid,))
     db.execute("DELETE FROM agent_providers WHERE owner=?", (uid,))
     db.execute("DELETE FROM spot_checks WHERE user_id=?",(uid,))
@@ -263,6 +264,8 @@ class App:
             }
         if path == "/api/map/sightings":
             return {"sightings": map_sightings(db, user["id"] if user else None)}
+        if path == "/api/journal":
+            return journal_feed(db, user["id"] if user else None)
         if path == "/api/home":
             cats = catalog(db)
             result = {"stats":stats(db,cats),"cats":list(cats.values())}
@@ -301,6 +304,10 @@ class App:
                 raise Problem("档案不存在或已撤回。",404)
             if user and user["role"]=="reviewer":
                 cat["evidence"] = one(db,"SELECT evidence FROM cats WHERE id=?",cid)["evidence"]
+            if user:
+                cat["saved"] = db.execute(
+                    "SELECT 1 FROM cat_favorites WHERE user_id=? AND cat_id=?", (user["id"],cid)
+                ).fetchone() is not None
             rows = db.execute(SIGHTING_QUERY + " WHERE s.cat_id=? ORDER BY f.observed_at DESC,s.id DESC",(cid,))
             return {"cat":cat,"sightings":serialize(db,rows)}
         raise Problem("接口不存在。",404)
@@ -352,6 +359,9 @@ class App:
             return result
         if path == "/api/sightings":
             return upload(db,self.media,uid,body)
+        match = re.fullmatch(r"/api/cats/(\d{1,18})/favorite", path)
+        if match:
+            return save_favorite(db, uid, int(match[1]), body.get("saved"))
         match = re.fullmatch(r"/api/community/(\d{1,18})/(vote|name)", path)
         if match:
             sid = int(match[1])

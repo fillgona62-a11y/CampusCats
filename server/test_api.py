@@ -59,6 +59,28 @@ class CatalogFlow(unittest.TestCase):
         return {"request_id":key,"photo":photo,"area":"教学区","note":"观察记录","boxes":boxes or [[0,0,1,1]],
                 "observed_at":time}
 
+    def test_journal_lists_confirmed_sightings_and_keeps_favorites_private(self):
+        first = self.call("/api/sightings", self.submit(self.photo(), "journal-first", days_ago=1), self.member)[0]["sightings"][0]
+        cat = self.call(f"/api/review/{first['id']}", {"action":"new","name":"元宝","reason":"测试归档"}, self.reviewer)[0]["cat_id"]
+        pending = self.call("/api/sightings", self.submit(self.photo(1), "journal-pending"), self.member)[0]["sightings"][0]
+        entries = self.call("/api/journal")[0]
+        self.assertEqual([row["id"] for row in entries["recent"]], [first["id"]])
+        self.assertNotIn("favorite_ids", entries)
+        self.assertNotIn("latitude", entries["recent"][0])
+        self.call(f"/media/thumb/{pending['id']}.jpg", expected=404)
+        self.call(f"/media/thumb/{first['id']}.jpg")
+
+        favorite = f"/api/cats/{cat}/favorite"
+        self.call(favorite, {"saved":True}, expected=401)
+        for _ in range(2):
+            self.call(favorite, {"saved":True}, self.reviewer)
+        self.assertEqual(self.call("/api/journal", cookie=self.reviewer)[0]["favorite_ids"], [cat])
+        self.assertIsNone(self.call("/api/journal", cookie=self.member)[0]["favorite"])
+        self.assertFalse(self.call(f"/api/cats/{cat}", cookie=self.member)[0]["cat"]["saved"])
+        self.call("/api/account/delete", {"password":"testpass-123"}, self.reviewer)
+        with closing(connect(self.app.db_path)) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM cat_favorites").fetchone())
+
     def test_community_voting_cutoff_and_first_public_name(self):
         topic = self.call("/api/sightings", dict(self.submit(self.photo(), "forum-upload"), community=True), self.member)[0]["community"][0]
         sid = topic["sighting_id"]
