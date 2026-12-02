@@ -35,9 +35,18 @@ async function checkAppUpdate(manual = false) {
     const local = getAndroidAppInfo();
     try {
         const remote = await api('/app/version');
-        if (!remote || !remote.version_code) return;
-        const hasNew = !local || Number(remote.version_code) > Number(local.versionCode || 0);
+        if (!local?.versionCode || !remote?.version_code) {
+            if (manual) notice('暂时无法读取客户端版本。');
+            return;
+        }
+        const hasNew = Number(remote.version_code) > Number(local.versionCode);
         if (hasNew) {
+            const canCheckSigner = Boolean(local.signerSha256 && remote.signer_sha256);
+            const incompatible = canCheckSigner && local.signerSha256 !== remote.signer_sha256;
+            const instructions = incompatible
+                ? '这个版本无法覆盖安装。请先处理本机草稿，再卸载旧版并从官网下载正式包。'
+                : canCheckSigner ? '' : '当前版本无法预先核对签名。如果安卓提示无法覆盖，请先处理本机草稿，再重新安装。';
+            const confirmText = canCheckSigner ? '下载并更新' : '尝试覆盖安装';
             let bar = document.getElementById('app-update-bar');
             if (!bar) {
                 bar = document.createElement('div');
@@ -45,14 +54,17 @@ async function checkAppUpdate(manual = false) {
                 bar.className = 'app-update-bar';
                 document.querySelector('.mast')?.after(bar);
             }
-            bar.innerHTML = `<div class="shell app-update-inner"><span>发现客户端新版本 <strong>v${esc(remote.version_name)}</strong>${remote.notes ? ' · ' + esc(remote.notes) : ''}</span><div class="app-update-actions"><button type="button" class="btn" id="app-update-go">立即更新</button><button type="button" class="btn ghost" id="app-update-dismiss" aria-label="稍后再说">稍后</button></div></div>`;
-            bar.querySelector('#app-update-go').onclick = () => {
-                window.prompt('campuscats-app:update', remote.apk_url || '/downloads/CampusCats-Android.apk');
-            };
+            const action = incompatible ? btn('#device', '查看本机草稿', 'book') :
+                `<button type="button" class="btn" id="app-update-go">${confirmText}</button>`;
+            const summary = instructions || remote.notes || '';
+            bar.innerHTML = `<div class="shell app-update-inner"><span>客户端新版本 <strong>v${esc(remote.version_name)}</strong>${summary ? ' · ' + esc(summary) : ''}</span><div class="app-update-actions">${action}<button type="button" class="btn ghost" id="app-update-dismiss" aria-label="稍后再说">稍后</button></div></div>`;
+            const go = bar.querySelector('#app-update-go');
+            if (go) go.onclick = () => window.prompt('campuscats-app:update', remote.apk_url || '/downloads/CampusCats-Android.apk');
             bar.querySelector('#app-update-dismiss').onclick = () => bar.remove();
-            if (manual) notice(`发现新版本 v${remote.version_name}，点击顶部横幅立即安装。`);
-        } else if (manual) {
-            notice(`当前已是最新版客户端（v${local.versionName}）。`);
+            if (manual) notice(incompatible ? instructions : `发现新版本 v${remote.version_name}，请查看顶部的更新提示。`);
+        } else {
+            document.getElementById('app-update-bar')?.remove();
+            if (manual) notice(`当前已是最新版客户端（v${local.versionName}）。`);
         }
     } catch {
         if (manual) notice('检查更新失败，请检查网络连接。');
@@ -62,7 +74,7 @@ async function checkAppUpdate(manual = false) {
 function androidUpdateBox() {
     if (!installedAndroid) return '';
     const info = getAndroidAppInfo();
-    const verText = info?.versionName ? `当前客户端版本：v${esc(info.versionName)}（界面已支持联网自动热更新）` : '界面已支持联网自动热更新';
+    const verText = info?.versionName ? `当前安装版本 v${esc(info.versionName)}。` : '暂时无法读取当前安装版本。';
     return `<details class="surface"><summary>客户端版本与自助更新</summary><p class="hint">${verText}</p><div class="actions"><button type="button" class="btn light" data-check-update>检查客户端更新</button></div></details>`;
 }
 

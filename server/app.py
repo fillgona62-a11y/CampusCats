@@ -1,5 +1,6 @@
 """Campus Cats pilot HTTP API. Run locally or serve create_app() with a WSGI host."""
 import argparse
+import hashlib
 import hmac
 import json
 import mimetypes
@@ -10,6 +11,7 @@ import sqlite3
 import time
 import traceback
 from contextlib import closing
+from functools import lru_cache
 from http import HTTPStatus
 from pathlib import Path
 from socketserver import ThreadingMixIn
@@ -28,6 +30,35 @@ from catalog import (SIGHTING_QUERY, audit, catalog, connect, detect_photo, enco
 from media import Problem
 
 HERE = Path(__file__).resolve().parent
+DOWNLOADS = HERE.parent / "downloads"
+
+
+@lru_cache(maxsize=4)
+def android_apk_digest(path, file_stat):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def android_app_version(downloads):
+    apk = downloads / "CampusCats-Android.apk"
+    try:
+        release = json.loads((downloads / "android-release.json").read_text(encoding="utf-8"))
+        version_code = release["version_code"]
+        version_name = release["version_name"]
+        signer = release["signer_sha256"]
+        digest = release["apk_sha256"]
+        if (type(version_code) is not int or version_code < 1 or not isinstance(version_name, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", signer)
+                or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                or android_apk_digest(apk, apk.stat()) != digest):
+            raise ValueError("Invalid Android release")
+    except (OSError, ValueError, TypeError, KeyError):
+        raise Problem("安卓更新暂不可用，请稍后再试。", 503) from None
+    return {
+        "version_code": version_code,
+        "version_name": version_name,
+        "signer_sha256": signer,
+        "apk_url": f"/downloads/{apk.name}?sha256={digest}",
+    }
 
 
 def read_json(env, max_bytes):
@@ -174,6 +205,11 @@ class App:
         return [b"" if method == "HEAD" else body]
 
     def static(self, path):
+        if path == "/downloads/CampusCats-Android.apk":
+            apk = DOWNLOADS / "CampusCats-Android.apk"
+            if not apk.is_file():
+                raise Problem("安装包暂不可用。", 404)
+            return apk.read_bytes(), "application/vnd.android.package-archive"
         if "\\" in path or "\0" in path:
             raise Problem("文件不存在。",404)
         name = (self.web / (path.lstrip("/") or "index.html")).resolve()
@@ -240,22 +276,7 @@ class App:
         if path == "/api/areas":
             return known_areas(db)
         if path == "/api/app/version":
-            v_code, v_name = 13, "0.6.6"
-            manifest = HERE.parent / "mobile" / "android" / "AndroidManifest.xml"
-            if manifest.is_file():
-                m_txt = manifest.read_text(encoding="utf-8")
-                mc = re.search(r'android:versionCode="(\d+)"', m_txt)
-                mn = re.search(r'android:versionName="([^"]+)"', m_txt)
-                if mc:
-                    v_code = int(mc.group(1))
-                if mn:
-                    v_name = mn.group(1)
-            return {
-                "version_code": v_code,
-                "version_name": v_name,
-                "apk_url": "/downloads/CampusCats-Android.apk",
-                "notes": "底部导航可直接回首页，照片联合识别完成后统一显示结果。若安装时提示签名不一致，请先联网提交本机草稿，再卸载旧版并安装。",
-            }
+            return android_app_version(DOWNLOADS)
         if path == "/api/map/config":
             return {
                 "amap_key": os.getenv("AMAP_JS_KEY", "").strip(),

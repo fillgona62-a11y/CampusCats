@@ -13,6 +13,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Verify Android release
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          BT=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+          python3 mobile/android/release.py --build-tools "$BT" --tag "$TAG_NAME"
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

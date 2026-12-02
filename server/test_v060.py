@@ -16,7 +16,6 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 from unittest import mock
-from xml.etree import ElementTree
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -391,13 +390,21 @@ class V060UpgradeTests(unittest.TestCase):
             })
             self.assertEqual(code, 401)
 
-            # Android update metadata must follow the packaged manifest.
+            # The published APK and its metadata govern updates, even during builds.
             v_code, v_res, _ = self._call(application, "/api/app/version")
             self.assertEqual(v_code, 200)
-            manifest = ElementTree.parse(SERVER_DIR.parent / "mobile" / "android" / "AndroidManifest.xml").getroot()
-            android = "{http://schemas.android.com/apk/res/android}"
-            self.assertEqual(v_res["version_code"], int(manifest.attrib[android + "versionCode"]))
-            self.assertEqual(v_res["version_name"], manifest.attrib[android + "versionName"])
+            published = json.loads((app_mod.DOWNLOADS / "android-release.json").read_text(encoding="utf-8"))
+            self.assertEqual(v_res["version_code"], published["version_code"])
+            self.assertEqual(v_res["version_name"], published["version_name"])
+            self.assertEqual(v_res["signer_sha256"], published["signer_sha256"])
+            self.assertTrue(v_res["apk_url"].endswith(published["apk_sha256"]))
+            staged = Path(tmp) / "downloads"
+            staged.mkdir()
+            (staged / "android-release.json").write_text(json.dumps(published), encoding="utf-8")
+            (staged / "CampusCats-Android.apk").write_bytes(b"wrong package")
+            with mock.patch.object(app_mod, "DOWNLOADS", staged):
+                unavailable, _, _ = self._call(application, "/api/app/version")
+                self.assertEqual(unavailable, 503)
 
         # When CAMPUS_ADMIN_EMAIL & CAMPUS_ADMIN_PASSWORD are provided via env, reviewer account is provisioned
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {

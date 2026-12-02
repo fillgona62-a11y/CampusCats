@@ -5,12 +5,15 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.util.Base64;
 import android.view.View;
 import android.view.WindowInsets;
@@ -21,13 +24,16 @@ import java.io.*;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
     private static final String ENTRY = "/_app/index.html";
-    private static final int CAMERA = 11, PICK = 12, EXPORT = 13, TAKE = 14, LOCATION = 15;
+    private static final int CAMERA = 11, PICK = 12, EXPORT = 13, TAKE = 14, LOCATION = 15, UPDATE_PERMISSION = 16;
+    private static final long MAX_APK_BYTES = 64L * 1024 * 1024;
     private WebView web;
     private volatile Uri origin;
     private Uri captureUri;
@@ -40,6 +46,7 @@ public final class MainActivity extends Activity {
     private volatile long hotOfflineUntil = 0L;
     private volatile HotShell hotShell;
     private volatile boolean updatingApk = false;
+    private File pendingUpdate;
     private long bundledVersion;
 
     private static final class HotShell {
@@ -110,6 +117,8 @@ public final class MainActivity extends Activity {
         String page = state == null ? null : state.getString("page");
         if (state != null && state.getString("export") != null)
             exportFile = new File(getCacheDir(), new File(state.getString("export")).getName());
+        if (state != null && state.getString("pendingUpdate") != null)
+            pendingUpdate = new File(CaptureFile.updatesFolder(this), new File(state.getString("pendingUpdate")).getName());
         web.loadUrl(page != null && isEntry(Uri.parse(page)) ? page : origin + ENTRY);
     }
 
@@ -248,27 +257,79 @@ public final class MainActivity extends Activity {
 
     private long getPackageVersion() {
         try {
-            android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
-            return android.os.Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
+            return versionCode(getPackageManager().getPackageInfo(getPackageName(), 0));
         } catch (PackageManager.NameNotFoundException ex) {
             return Long.MAX_VALUE;
         }
     }
 
+    private static long versionCode(PackageInfo info) {
+        return android.os.Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
+    }
+
+    private static int signingFlags() {
+        return android.os.Build.VERSION.SDK_INT >= 28
+                ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
+    }
+
+    private static String signerSha256(PackageInfo info) throws NoSuchAlgorithmException {
+        Signature[] signers;
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            signers = info.signingInfo == null ? null : info.signingInfo.getApkContentsSigners();
+        } else {
+            signers = info.signatures;
+        }
+        if (signers == null || signers.length != 1) return null;
+        return hexDigest(MessageDigest.getInstance("SHA-256").digest(signers[0].toByteArray()));
+    }
+
+    private static String hexDigest(byte[] digest) {
+        StringBuilder fingerprint = new StringBuilder(digest.length * 2);
+        for (byte value : digest) {
+            fingerprint.append(Character.forDigit((value & 0xf0) >>> 4, 16));
+            fingerprint.append(Character.forDigit(value & 0x0f, 16));
+        }
+        return fingerprint.toString();
+    }
+
     private String appInfoJson() {
         try {
-            android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
-            long code = android.os.Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
-            String ver = info.versionName == null ? "0.0.0" : info.versionName.replace("\"", "");
-            return "{\"versionCode\":" + code + ",\"versionName\":\"" + ver + "\"}";
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), signingFlags());
+            return new JSONObject()
+                    .put("versionCode", versionCode(info))
+                    .put("versionName", info.versionName == null ? "0.0.0" : info.versionName)
+                    .put("signerSha256", signerSha256(info))
+                    .toString();
         } catch (Exception ex) {
             return "{\"versionCode\":0,\"versionName\":\"0.0.0\"}";
         }
     }
 
+    private String apkUpdateProblem(File apk)
+            throws PackageManager.NameNotFoundException, NoSuchAlgorithmException {
+        PackageManager packages = getPackageManager();
+        PackageInfo update = packages.getPackageArchiveInfo(apk.getAbsolutePath(), signingFlags());
+        if (update == null || !getPackageName().equals(update.packageName)) {
+            return "更新包无效或不属于当前应用。";
+        }
+        PackageInfo installed = packages.getPackageInfo(getPackageName(), signingFlags());
+        if (versionCode(update) <= versionCode(installed)) {
+            return "安装包版本没有高于当前版本。";
+        }
+        String installedSigner = signerSha256(installed);
+        String updateSigner = signerSha256(update);
+        if (installedSigner == null || updateSigner == null) {
+            return "无法核对安装包签名，请稍后重试。";
+        }
+        if (!installedSigner.equals(updateSigner)) {
+            return "新旧安装包的签名不同，安卓无法覆盖安装。请先在「我的 → 本机草稿」保留照片和记录，再按官网的安装说明操作。";
+        }
+        return null;
+    }
+
     private void startApkUpdate(String rawUrl) {
-        if (updatingApk) {
-            Toast.makeText(this, "正在下载更新包，请稍候…", Toast.LENGTH_SHORT).show();
+        if (updatingApk || pendingUpdate != null) {
+            Toast.makeText(this, "正在处理更新，请稍候。", Toast.LENGTH_SHORT).show();
             return;
         }
         Uri target;
@@ -284,33 +345,55 @@ public final class MainActivity extends Activity {
         updatingApk = true;
         Toast.makeText(this, "正在下载新版本安装包…", Toast.LENGTH_SHORT).show();
         final String downloadUrl = target.toString();
+        final String digest = target.getQueryParameter("sha256");
         new Thread(() -> {
             java.net.HttpURLConnection conn = null;
+            File apk = null;
+            boolean installRequested = false;
             try {
-                File apk = CaptureFile.createUpdateApk(MainActivity.this);
+                apk = CaptureFile.createUpdateApk(MainActivity.this);
                 conn = (java.net.HttpURLConnection) new java.net.URL(downloadUrl).openConnection();
                 conn.setConnectTimeout(10000);
                 conn.setReadTimeout(30000);
-                conn.setInstanceFollowRedirects(true);
+                conn.setUseCaches(false);
+                conn.setInstanceFollowRedirects(false);
                 if (conn.getResponseCode() != 200) throw new IOException("HTTP " + conn.getResponseCode());
+                MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
                 try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(apk)) {
                     byte[] buf = new byte[16384];
                     int n;
-                    while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                    long total = 0;
+                    while ((n = in.read(buf)) != -1) {
+                        total += n;
+                        if (total > MAX_APK_BYTES) throw new IOException("APK exceeds size limit");
+                        sha256.update(buf, 0, n);
+                        out.write(buf, 0, n);
+                    }
                 }
-                if (apk.length() < 50000L) throw new IOException("APK incomplete");
-                Uri contentUri = CaptureFile.uriForUpdate(apk);
+                if (digest != null && !digest.equals(hexDigest(sha256.digest())))
+                    throw new IOException("APK integrity check failed");
+                String problem = apkUpdateProblem(apk);
+                if (problem != null) {
+                    runOnUiThread(() -> {
+                        updatingApk = false;
+                        new android.app.AlertDialog.Builder(MainActivity.this)
+                                .setTitle("无法覆盖安装")
+                                .setMessage(problem)
+                                .setPositiveButton("知道了", null)
+                                .show();
+                    });
+                    return;
+                }
+                File updateApk = apk;
                 runOnUiThread(() -> {
                     updatingApk = false;
-                    Intent install = new Intent(Intent.ACTION_VIEW);
-                    install.setDataAndType(contentUri, "application/vnd.android.package-archive");
-                    install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-                    try {
-                        startActivity(install);
-                    } catch (ActivityNotFoundException ex) {
-                        Toast.makeText(MainActivity.this, "无法调起系统安装器。", Toast.LENGTH_LONG).show();
+                    if (isFinishing() || isDestroyed()) {
+                        updateApk.delete();
+                        return;
                     }
+                    confirmInstallPermission(updateApk);
                 });
+                installRequested = true;
             } catch (Exception ex) {
                 runOnUiThread(() -> {
                     updatingApk = false;
@@ -318,8 +401,56 @@ public final class MainActivity extends Activity {
                 });
             } finally {
                 if (conn != null) conn.disconnect();
+                if (!installRequested && apk != null) apk.delete();
             }
         }).start();
+    }
+
+    private void confirmInstallPermission(File apk) {
+        if (getPackageManager().canRequestPackageInstalls()) {
+            openInstaller(apk);
+            return;
+        }
+        pendingUpdate = apk;
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("允许安装更新")
+                .setMessage("请在安卓设置中打开「允许来自此来源的应用」，再返回确认安装。更新包已下载。")
+                .setNegativeButton("稍后", (dialog, selected) -> discardPendingUpdate())
+                .setPositiveButton("去设置", (dialog, selected) -> {
+                    try {
+                        Intent settings = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.fromParts("package", getPackageName(), null));
+                        startActivityForResult(settings, UPDATE_PERMISSION);
+                    } catch (ActivityNotFoundException | SecurityException ex) {
+                        discardPendingUpdate();
+                        Toast.makeText(this, "无法打开安卓安装权限设置。", Toast.LENGTH_LONG).show();
+                    }
+                })
+                .setOnCancelListener(dialog -> discardPendingUpdate())
+                .show();
+    }
+
+    private void discardPendingUpdate() {
+        if (pendingUpdate != null) pendingUpdate.delete();
+        pendingUpdate = null;
+    }
+
+    private void openInstaller(File apk) {
+        if (!apk.isFile()) {
+            Toast.makeText(this, "更新包已失效，请重新下载。", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Uri contentUri = CaptureFile.uriForUpdate(apk);
+        Intent install = new Intent(Intent.ACTION_VIEW);
+        install.setDataAndType(contentUri, "application/vnd.android.package-archive");
+        install.setClipData(ClipData.newRawUri("APK", contentUri));
+        install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivity(install);
+        } catch (ActivityNotFoundException | SecurityException ex) {
+            apk.delete();
+            Toast.makeText(this, "无法打开安卓安装器。", Toast.LENGTH_LONG).show();
+        }
     }
     private class Chrome extends WebChromeClient {
         @Override public void onPermissionRequest(PermissionRequest req) {
@@ -437,6 +568,17 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int code,int result,Intent data) {
         super.onActivityResult(code,result,data);
+        if (code == UPDATE_PERMISSION && pendingUpdate != null) {
+            if (getPackageManager().canRequestPackageInstalls()) {
+                File apk = pendingUpdate;
+                pendingUpdate = null;
+                openInstaller(apk);
+            } else {
+                discardPendingUpdate();
+                Toast.makeText(this, "需要允许安装后才能完成更新，可在 App 内重试。", Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
         Uri selected = result == RESULT_OK && data != null ? data.getData() : null;
         if (code == PICK) completeChooser(selected != null && "content".equals(selected.getScheme()) && !CaptureFile.AUTH.equals(selected.getAuthority()) ? selected : null);
         if (code == TAKE) {
@@ -460,6 +602,7 @@ public final class MainActivity extends Activity {
         super.onSaveInstanceState(state);
         state.putString("page",web.getUrl());
         if (exportFile != null) state.putString("export",exportFile.getName());
+        if (pendingUpdate != null) state.putString("pendingUpdate",pendingUpdate.getName());
     }
     @Override protected void onPause() { super.onPause(); web.onPause(); CookieManager.getInstance().flush(); }
     @Override protected void onResume() { super.onResume(); if (web != null) web.onResume(); }
