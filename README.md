@@ -1,25 +1,71 @@
-# 琴园有猫 · 沈阳理工大学校园猫图鉴（v0.6.4-SYLU）
+# 琴园有猫 · 沈阳理工大学校园猫图鉴
 
-琴园有猫帮同学记录在校园里遇到的猫，当前面向**沈阳理工大学（浑南校区 · 南屏中路 6 号）**开展校内测试。同一只猫可以有多个别名和多条目击记录，图鉴只计一只。游客可以直接浏览图鉴、通过**高德实景校园猫地图**查看校内地标与猫猫时空轨迹、用「照片查查」完成多猫查重与品种花色识别，或向「猫猫助手」查询校园猫动态；注册登录后可以提交目击、点亮个人猫册、参与校园定点观察、补充别名，以及生成带二维码的高清相遇卡与重遇卡。
+琴园有猫是沈阳理工大学浑南校区的校园猫图鉴。同一只猫可以有多个别名和多条目击记录，图鉴只计一只。游客可以浏览图鉴、在校园地图上查看目击轨迹，或通过「照片查查」比对候选档案。登录后可以投稿、收藏猫咪、参与辨认和命名，也可以在个人猫册里回看记录，制作带二维码的相遇卡和重遇卡。
 
-在线访问：[**打开沈阳理工大学校园猫图鉴（thickearth.online）**](https://thickearth.online/)
+[打开校园猫图鉴](https://thickearth.online/) · [手机安装](#手机安装) · [本地启动](#本地启动)
 
-## 手机下载与使用
+## 手机安装
 
-* **安卓手机（Android 8.0 及以上）**
+- **Android 8.0 及以上**可下载并安装 APK。安装后默认连接校园图鉴。联网登录后可投稿，也可以先保存本机草稿。在「我的手记」可检查客户端更新。[官网下载 APK](https://thickearth.online/downloads/CampusCats-Android.apk) · [GitHub 下载 APK](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-Android.apk)
+- **iPhone / iPad**可用 Safari 打开在线图鉴，点「分享」→「添加到主屏幕」，以后从桌面图标进入。[打开在线图鉴](https://thickearth.online/)
+- **iOS 开发者**可在 Mac 上解压工程，用 Xcode 打开 `CampusCats.xcodeproj`，在「Signing & Capabilities」选择开发团队后运行到真机。[下载 Xcode 工程 ZIP](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-iOS-Xcode.zip)
 
-  * **下载源一（官网直连，国内推荐）**：[从官网下载 CampusCats-Android.apk](https://thickearth.online/downloads/CampusCats-Android.apk)
+如果 Android 安装时提示签名不一致，先联网提交本机草稿，再卸载旧版并安装当前正式包。
 
-  * **下载源二（GitHub 仓库源）**：[从 GitHub 下载 CampusCats-Android.apk](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-Android.apk)（仓库内路径：`downloads/CampusCats-Android.apk`）
+## 校园猫日记
 
-  * **使用与升级说明**：安装后默认连接校园图鉴。首页可拍照或选图，未联网或未登录时可以先保存本机草稿。已安装旧版的同学可在「我的手记」检查客户端更新。
-  * **旧包签名不同怎么办**：如果安卓提示签名不一致，先联网提交本机草稿，再卸载旧版并安装 0.6.4。后续正式版本会沿用 0.6.4 的签名。
+首页上方保留「已建档」「近 30 天见过」「待辨认」三项统计，以及校园猫地图、照片查查和猫猫助手等常用入口。下方的「逛逛」按日期展示身份已确认的目击照片和观察短记。点照片可翻开猫咪的时间线，返回时会回到刚才的浏览位置。
 
-* **iPhone / iPad（PWA 桌面版）** 用 Safari 打开 <https://thickearth.online/>，点底栏「分享」→「添加到主屏幕」，即可从桌面图标全屏进入。
+日记页可查看档案，登录后也可以收藏猫咪，或点「我也遇见它了」补一条记录。拍照入口固定在移动端底部。支持相关特性的浏览器会呈现照片转场和玻璃操作栏的滚动反光。系统开启「减少动态效果」时会简化动画。
 
-* **iOS 工程源码下载** 仓库提供已预设 `https://thickearth.online` 地址的 Xcode 工程包（尚无直接安装的签名 IPA）。在 Mac 上解压后用 Xcode 打开 `CampusCats.xcodeproj`，在「Signing & Capabilities」选择自己的开发团队即可真机运行：[下载 iOS 工程 ZIP](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-iOS-Xcode.zip)（仓库内路径：`downloads/CampusCats-iOS-Xcode.zip`）。
+日记界面已进入 GitHub 的 `main` 分支。仓库中的 Android 安装包和 iOS 工程版本均为 `0.6.4`。在线图鉴以校园服务器的部署版本为准。[界面更新提交](https://github.com/fillgona62-a11y/CampusCats/commit/5bfd77a3670a22964cbfd3c2b67b0134669f04b1)
 
-## 最新功能与近期更新（v0.4.0 ~ v0.6.4-SYLU）
+## 本地启动
+
+需要 Python 3.10 或更新版本，以及 SQLite 3.35 或更新版本。在项目根目录创建并激活虚拟环境，再运行以下命令安装依赖并启动服务。
+
+```bash
+python -m pip install -r server/requirements.txt
+python server/app.py --port 8765
+```
+
+初次启动时，主页已建档数量为 0，照片和账号数据保存在 `instance/`。Windows 上也可以在安装好依赖后直接双击 `start.cmd`。[打开本机图鉴](http://127.0.0.1:8765)
+
+## 从第一张照片开始
+
+1. 从首页点「拍照识猫」，登录后拍照或从相册选图。注册时记得保存账号恢复码。同框有多只猫时，可以分别框选。只想先看看匹配结果，可以直接使用首页的「照片查查」。
+
+2. 选择或填写校园区域，核对目击时间，需要时留一句观察。点「预览投稿」，检查裁图和信息，确认后提交。
+
+3. 在「我的手记」查看目击状态。身份确认后，记录会进入猫咪日记。选择论坛辨认后，进入投票的裁图可供已登录用户查看和辨认。
+
+维护者可以在「维护」工作台核对身份，在档案页处理重复建档。为已注册账号开通权限时，在项目根目录执行以下命令，将邮箱替换为目标账号。刷新页面后即可看到「维护」入口。
+
+```bash
+python server/app.py --promote reviewer@example.edu
+```
+
+## 识别与自动归档
+
+系统默认按框内毛色、明暗分布和局部二值纹理检索，最多展示三只候选猫并附上实际命中的历史参考照；画面过暗、过曝、模糊或主体像素不足时会提示补拍。
+
+服务端安装可选的 OpenCV 后，当新照片与同一档案**两个不同日期的人工核实照**在正脸局部特征（SIFT + RANSAC 几何一致性）上充分吻合时，会自动归档关联到该猫档案；其余目击保留待辨认。若人工参考照后续被重审撤回，依赖它的自动归档记录会自动退回待辨认队列：
+
+```bash
+python -m pip install "opencv-python-headless>=4.11,<5"
+```
+
+品种可根据多只已核验相似档案提供待核实线索，正式核验需由维护者登记可复查来源。跨日个体检索准确率与自动归档指标可通过本校照片离线评测，详见 [识别复测指南](evaluate/README.md)。
+
+## 自行构建与部署
+
+* **构建安卓安装包**：使用 `mobile/android/build-debug.ps1` 构建（需 Android SDK Platform 35+ 与 JDK）。默认使用本机 `%LOCALAPPDATA%\CampusCats\signing\campuscats-signing.jks` 持久化签名密钥以保证后续覆盖升级保留本机草稿；可通过 `-SchoolOrigin https://your-campus.example` 指定预设的学校 HTTPS 站点地址。
+
+* **构建 iOS 客户端**：工程源码位于 `mobile/ios/`，可在 `App.swift` 的 `schoolOrigin` 中预设学校 HTTPS 地址。
+
+* **服务端部署与运维**：单机与双机分离部署、Nginx 反向代理缓存、一致性备份恢复及并发压测方法见 [试点部署指南](deploy/README.md)。
+
+## 版本记录（v0.4.0 至 v0.6.4）
 
 ### 琴园有猫 0.6.4 更新说明
 
@@ -84,51 +130,3 @@
 * **高清二维码重遇卡与定点观察**：跨日重遇自动解锁「重遇卡片」，支持 2x 高清渲染与扫码直达猫档案；支持 10 分钟定点观察计时与防公式注入的周报 CSV 导出。
 
 * **生产部署加固（v0.4.1）**：补齐 Gunicorn 单进程多线程配置、Nginx `ETag` / `304` 透传、PWA 离线预缓存 `/device.js`、运维巡检脚本（`server/maintenance.py`）与 CI 前端语法校验。详见 [版本更新说明](FIX_NOTES.md)。
-
-## 本地启动
-
-需要 Python 3.10 或更新版本，以及 SQLite 3.35 或更新版本。在项目根目录创建并激活虚拟环境，再安装依赖并启动服务：
-
-```
-python -m pip install -r server/requirements.txt
-python server/app.py --port 8765
-
-```
-
-初次启动时，主页已建档数量为 0，照片和账号数据保存在 `instance/`。Windows 上也可以在安装好依赖后直接双击 `start.cmd`。[打开本机图鉴](http://127.0.0.1:8765)
-
-## 从第一张照片开始
-
-1. **地图找猫、查重或记录目击**：游客可在首页进入「沈理猫地图」按地标查看常驻猫，或点「照片查查」直接比对图鉴；注册账号并保存恢复码后，可在「记录目击」拍照或从相册选图。同框有多只猫时，分别框选每只猫的位置。
-
-2. **填写沈理区域并提交**：选择或输入校园区域（自动下拉提示 10 个沈理标准地标）并提交后，系统保存本次记录。
-
-3. **审核建档与日常维护**：维护者在「维护」工作台中核对身份——新猫建立档案（可同步登记性别、绝育与性格提示），已建档的猫累计目击记录，重复建档的猫可在档案页合并。
-
-要为已注册账号开通维护者审核权限，在项目根目录执行以下命令（替换为目标账号邮箱），刷新页面后即可看到「维护」入口：
-
-```
-python server/app.py --promote reviewer@example.edu
-
-```
-
-## 识别与自动归档
-
-系统默认按框内毛色、明暗分布和局部二值纹理检索，最多展示三只候选猫并附上实际命中的历史参考照；画面过暗、过曝、模糊或主体像素不足时会提示补拍。
-
-服务端安装可选的 OpenCV 后，当新照片与同一档案**两个不同日期的人工核实照**在正脸局部特征（SIFT + RANSAC 几何一致性）上充分吻合时，会自动归档关联到该猫档案；其余目击保留待辨认。若人工参考照后续被重审撤回，依赖它的自动归档记录会自动退回待辨认队列：
-
-```
-python -m pip install "opencv-python-headless>=4.11,<5"
-
-```
-
-品种可根据多只已核验相似档案提供待核实线索，正式核验需由维护者登记可复查来源。跨日个体检索准确率与自动归档指标可通过本校照片离线评测，详见 [识别复测指南](evaluate/README.md)。
-
-## 自行构建与部署
-
-* **构建安卓安装包**：使用 `mobile/android/build-debug.ps1` 构建（需 Android SDK Platform 35+ 与 JDK）。默认使用本机 `%LOCALAPPDATA%\CampusCats\signing\campuscats-signing.jks` 持久化签名密钥以保证后续覆盖升级保留本机草稿；可通过 `-SchoolOrigin https://your-campus.example` 指定预设的学校 HTTPS 站点地址。
-
-* **构建 iOS 客户端**：工程源码位于 `mobile/ios/`，可在 `App.swift` 的 `schoolOrigin` 中预设学校 HTTPS 地址。
-
-* **服务端部署与运维**：单机与双机分离部署、Nginx 反向代理缓存、一致性备份恢复及并发压测方法见 [试点部署指南](deploy/README.md)。
