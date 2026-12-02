@@ -3,15 +3,23 @@ import json
 import math
 import os
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from catalog import audit, field, one
 from media import Problem
 from vision import DEFAULT_MAX_DISTANCE, MODEL_VERSION, rank_candidates
 
-POLL_SECONDS = 48 * 60 * 60
+POLL_SECONDS = 24 * 60 * 60
 NEW = "new"
 UNCLEAR = "unclear"
+
+RETAKE_REASONS = {
+    "tie": "投票截止时，得票最高的选项票数相同。",
+    "no_votes": "投票截止时，还没有收到投票。",
+    UNCLEAR: "投票结果认为这张照片的辨认证据不足。",
+    "unavailable": "投票选中的档案已变更，或同框已有一条记录关联该档案。",
+}
 
 
 def calibration():
@@ -54,27 +62,35 @@ def allows_match(analysis, refs, cat_id, config):
     return probability >= .70 and probability - runner_up >= .20
 
 
-def publish(db, sid, uid, analysis, refs, config, allow_auto, suggestion):
-    ranked = rank_candidates(analysis, refs, limit=3, max_distance=1.0)
-    probabilities = distribution(ranked, config)
-    ordered = sorted(probabilities, key=probabilities.get, reverse=True)
-    score = probabilities.get(NEW, 0)
-    gap = score - probabilities[ordered[1]] if ordered[0] == NEW and len(ordered) > 1 else 0
-    other_crops = db.execute("""
-        SELECT s.id,s.analysis FROM sightings s
-        WHERE s.status='pending' AND s.frame_id!=(SELECT frame_id FROM sightings WHERE id=?)
-        ORDER BY s.id DESC LIMIT 250
-    """, (sid,)) if (config and allow_auto and suggestion is None and score >= .80 and gap >= .25
-                     and analysis.get("frontal_face") and len({cid for cid, _ in refs}) >= 3) else None
-    if other_crops is not None and not rank_candidates(analysis, ((r["id"], json.loads(r["analysis"])) for r in other_crops), limit=1):
-        create_cat(db, sid, uid, "private_name", probabilities, config is not None)
-        return
-    options = [str(item["cat_id"]) for item in ranked]
+def publish(db, sid, uid, analysis=None, refs=(), config=None, allow_auto=False, suggestion=None,
+            *, probabilities=None, calibrated=False):
+    if probabilities is None:
+        ranked = rank_candidates(analysis, refs, limit=3, max_distance=1.0)
+        probabilities = distribution(ranked, config)
+        calibrated = config is not None
+        ordered = sorted(probabilities, key=probabilities.get, reverse=True)
+        score = probabilities.get(NEW, 0)
+        gap = score - probabilities[ordered[1]] if ordered[0] == NEW and len(ordered) > 1 else 0
+        if (config and allow_auto and suggestion is None and score >= .80 and gap >= .25
+                and analysis.get("frontal_face") and len({cid for cid, _ in refs}) >= 3):
+            other_crops = db.execute("""
+                SELECT s.id,s.analysis FROM sightings s
+                WHERE s.status='pending' AND s.frame_id!=(SELECT frame_id FROM sightings WHERE id=?)
+                ORDER BY s.id DESC LIMIT 250
+            """, (sid,))
+            if not rank_candidates(analysis, ((r["id"], json.loads(r["analysis"])) for r in other_crops), limit=1):
+                create_cat(db, sid, uid, "private_name", probabilities, calibrated)
+                return
+        options = [str(item["cat_id"]) for item in ranked]
+    else:
+        ordered = sorted(probabilities, key=probabilities.get, reverse=True)
+        options = [key for key in ordered if key.isdecimal()]
+
     if suggestion is not None and str(suggestion) not in options:
         options.append(str(suggestion))
     db.execute("""INSERT INTO community_topics(sighting_id,state,closes,options,distribution,calibrated)
                   VALUES(?,'poll',?,?,?,?)""",
-               (sid, int(time.time()) + POLL_SECONDS, json.dumps(options), json.dumps(probabilities), int(config is not None)))
+               (sid, int(time.time()) + POLL_SECONDS, json.dumps(options), json.dumps(probabilities), int(calibrated)))
 
 
 def create_cat(db, sid, actor, state, estimates=None, calibrated=False):
@@ -95,34 +111,48 @@ def close_due(db):
     now = int(time.time())
     if not db.execute("SELECT 1 FROM community_topics WHERE state='poll' AND closes<=? LIMIT 1", (now,)).fetchone():
         return
-    db.execute("BEGIN IMMEDIATE")
-    due = db.execute("""
-        SELECT t.sighting_id,f.user_id,s.frame_id FROM community_topics t
-        JOIN sightings s ON s.id=t.sighting_id JOIN frames f ON f.id=s.frame_id
-        WHERE t.state='poll' AND t.closes<=? ORDER BY t.closes,t.sighting_id
-    """, (now,)).fetchall()
-    for topic in due:
-        sid = topic["sighting_id"]
-        votes = db.execute("""
-            SELECT choice,COUNT(*) AS total,MIN(id) AS first_vote FROM community_votes
-            WHERE sighting_id=? GROUP BY choice ORDER BY total DESC,first_vote
-        """, (sid,)).fetchall()
-        # In a tie, favor the option that received its first vote earlier.
-        choice = votes[0]["choice"] if votes else UNCLEAR
-        if choice == NEW:
-            create_cat(db, sid, topic["user_id"], "public_name")
-            continue
-        cat = None
-        if choice != UNCLEAR:
-            candidate = int(choice)
-            if db.execute("""SELECT 1 FROM sightings WHERE cat_id=? AND status='confirmed' LIMIT 1""", (candidate,)).fetchone() and not db.execute(
-                    "SELECT 1 FROM sightings WHERE frame_id=? AND cat_id=?", (topic["frame_id"], candidate)).fetchone():
-                cat = candidate
-                db.execute("UPDATE sightings SET status='confirmed',cat_id=?,suggested_cat_id=? WHERE id=?", (cat, cat, sid))
-                audit(db, topic["user_id"], "identity", sid, ["pending", None], ["confirmed", cat], "社区投票确认已有档案")
-        outcome = str(cat) if cat else (UNCLEAR if votes else "no_votes")
-        db.execute("UPDATE community_topics SET state='closed',cat_id=?,result=? WHERE sighting_id=?", (cat, outcome, sid))
-    db.commit()
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        due = db.execute("""
+            SELECT t.sighting_id,f.user_id,s.frame_id FROM community_topics t
+            JOIN sightings s ON s.id=t.sighting_id JOIN frames f ON f.id=s.frame_id
+            WHERE t.state='poll' AND t.closes<=? ORDER BY t.closes,t.sighting_id
+        """, (now,)).fetchall()
+        for topic in due:
+            settle_topic(db, topic, now)
+
+
+def settle_topic(db, topic, now):
+    sid = topic["sighting_id"]
+    scores = db.execute("""
+        SELECT choice,COUNT(*) AS total FROM community_votes
+        WHERE sighting_id=? GROUP BY choice ORDER BY total DESC LIMIT 2
+    """, (sid,)).fetchall()
+    if not scores:
+        outcome = "no_votes"
+    elif len(scores) == 2 and scores[0]["total"] == scores[1]["total"]:
+        outcome = "tie"
+    else:
+        outcome = scores[0]["choice"]
+
+    if outcome == NEW:
+        create_cat(db, sid, topic["user_id"], "public_name")
+        return
+    cat = None
+    if outcome.isdecimal():
+        candidate = int(outcome)
+        if db.execute("SELECT 1 FROM sightings WHERE cat_id=? AND status='confirmed' LIMIT 1", (candidate,)).fetchone() and not db.execute(
+                "SELECT 1 FROM sightings WHERE frame_id=? AND cat_id=?", (topic["frame_id"], candidate)).fetchone():
+            cat = candidate
+            db.execute("UPDATE sightings SET status='confirmed',cat_id=?,suggested_cat_id=? WHERE id=?", (cat, cat, sid))
+            audit(db, topic["user_id"], "identity", sid, ["pending", None], ["confirmed", cat], "社区投票确认已有档案")
+        else:
+            outcome = "unavailable"
+    db.execute("UPDATE community_topics SET state='closed',cat_id=?,result=? WHERE sighting_id=?", (cat, outcome, sid))
+    if cat is None:
+        db.execute("UPDATE sightings SET status='rejected',cat_id=NULL WHERE id=?", (sid,))
+        db.execute("INSERT INTO community_notifications(sighting_id,created_at) VALUES(?,?)", (sid, now))
+        audit(db, topic["user_id"], "identity", sid, ["pending", None], ["rejected", None], RETAKE_REASONS[outcome])
 
 
 def cast(db, sid, uid, choice):
@@ -213,6 +243,21 @@ def inbox(db, uid):
     return db.execute("""
         SELECT count(*) FROM community_topics t JOIN sightings s ON s.id=t.sighting_id JOIN frames f ON f.id=s.frame_id
         WHERE (s.cat_id=t.cat_id AND (t.state='public_name' OR (t.state='private_name' AND f.user_id=?)))
-        OR (s.status='pending' AND t.state='poll' AND NOT EXISTS
+        OR (s.status='pending' AND t.state='poll' AND t.closes>? AND NOT EXISTS
             (SELECT 1 FROM community_votes v WHERE v.sighting_id=t.sighting_id AND v.user_id=?))
-    """, (uid, uid)).fetchone()[0]
+    """, (uid, int(time.time()), uid)).fetchone()[0]
+
+
+def notifications(db, uid):
+    rows = db.execute("""
+        SELECT n.sighting_id,n.created_at,t.result FROM community_notifications n
+        JOIN community_topics t ON t.sighting_id=n.sighting_id
+        JOIN sightings s ON s.id=n.sighting_id JOIN frames f ON f.id=s.frame_id
+        WHERE f.user_id=? ORDER BY n.created_at DESC,n.sighting_id DESC LIMIT 30
+    """, (uid,))
+    return [{
+        "id": row["sighting_id"], "sighting_id": row["sighting_id"],
+        "title": "请重新拍摄这次目击",
+        "message": RETAKE_REASONS[row["result"]] + "本次目击未收录。请重拍，并尽量拍清猫的脸部或侧身花纹。",
+        "created": datetime.fromtimestamp(row["created_at"], timezone.utc).isoformat(),
+    } for row in rows]

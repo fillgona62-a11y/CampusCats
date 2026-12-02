@@ -3,6 +3,7 @@ import base64
 import io
 import json
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
@@ -130,6 +131,44 @@ class CatalogFlow(unittest.TestCase):
         self.call(f"/api/community/{sid}/name", {"name":"抢名"}, self.reviewer, 403)
         self.call(f"/api/community/{sid}/name", {"name":"琴园"}, self.member)
         self.assertIn("琴园", {c["name"] for c in self.call("/api/home")[0]["cats"]})
+
+    def test_joint_discovery_names_and_tied_poll_notifies_only_author(self):
+        box = [0, 0, 1, 1]
+        scan = {"evaluated": True, "cats": [{"box": box}]}
+        cloud = {"source": "vlm", "is_cat": True, "coat": "橘白"}
+        with patch("ai_vision.has_cloud_vlm", return_value=True), \
+             patch("detector.inspect_image_subjects", return_value=scan), \
+             patch("ai_vision.classify_cat_crop", return_value=cloud) as examine:
+            payload = dict(self.submit(self.photo(), "joint-new"), cloud_photo=True)
+            first, _ = self.call("/api/sightings", payload, self.member)
+            repeated, _ = self.call("/api/sightings", payload, self.member)
+            self.assertEqual(first, repeated)
+            self.assertEqual(first["sightings"][0]["status"], "confirmed")
+            self.assertEqual(first["community"][0]["state"], "private_name")
+            self.assertGreater(first["community"][0]["distribution"]["new"], .60)
+            cat_sighting = first["sightings"][0]["id"]
+            self.call(f"/api/community/{cat_sighting}/name", {"name":"抢名"}, self.reviewer, 403)
+            self.call(f"/api/community/{cat_sighting}/name", {"name":"秋梨"}, self.member)
+            remote_calls = [call for call in examine.call_args_list if call.kwargs.get("allow_remote")]
+            self.assertEqual(len(remote_calls), 1)
+
+            before = int(time.time())
+            posted, _ = self.call("/api/sightings", dict(self.submit(self.photo(1), "joint-tie"), cloud_photo=False), self.member)
+            self.assertEqual([call for call in examine.call_args_list if call.kwargs.get("allow_remote")], remote_calls)
+        sid = posted["sightings"][0]["id"]
+        self.assertEqual(posted["community"][0]["state"], "poll")
+        self.assertEqual(self.call("/api/review", cookie=self.reviewer)[0]["sightings"], [])
+        board, _ = self.call("/api/community", cookie=self.reviewer)
+        self.assertIn(board["topics"][0]["closes"] - before, (86400, 86401))
+        self.call(f"/api/community/{sid}/vote", {"choice":"new"}, self.reviewer)
+        self.call(f"/api/community/{sid}/vote", {"choice":"unclear"}, self.member)
+        with closing(connect(self.app.db_path)) as db, db:
+            db.execute("UPDATE community_topics SET closes=0 WHERE sighting_id=?", (sid,))
+        self.call(f"/api/community/{sid}/vote", {"choice":"new"}, self.member, 409)
+        result, _ = self.call("/api/me", cookie=self.member)
+        self.assertEqual(next(s for s in result["sightings"] if s["id"] == sid)["status"], "rejected")
+        self.assertIn("重拍", result["community_notifications"][0]["message"])
+        self.assertEqual(self.call("/api/me", cookie=self.reviewer)[0]["community_notifications"], [])
 
     def test_cold_start_review_repeat_and_reunion(self):
         photo = self.photo()

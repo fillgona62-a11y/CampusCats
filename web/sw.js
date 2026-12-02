@@ -1,5 +1,5 @@
 // Only the public application shell is available offline. Never cache API responses or observations.
-const cacheName = "campuscats-shell-v25";
+const cacheName = "campuscats-shell-v26";
 const shell = ["/", "/app.js", "/ui.js", "/qrcode.js", "/campus-map.js", "/device.js", "/capture.js", "/review.js", "/album.js", "/surveys.js", "/agent.js", "/agent-settings.js", "/community.js", "/journal.js", "/style.css", "/journal.css",
   "/manifest.webmanifest", "/assets/field-cat.jpg", "/assets/icon-192.png", "/assets/icon-512.png"];
 self.addEventListener("install", event => {

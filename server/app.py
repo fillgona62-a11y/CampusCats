@@ -159,8 +159,9 @@ class App:
             if path.startswith(("/api/","/media/")):
                 with closing(connect(self.db_path)) as db, db:
                     user = accounts.current_user(db,env)
-                    if path in ("/api/agent/chat", "/api/agent/status", "/api/identify"):
-                        cfg = providers.effective(db, user["id"] if user else None, self.data)
+                    if path in ("/api/agent/chat", "/api/agent/status", "/api/identify", "/api/sightings"):
+                        uid = user["id"] if user and path in ("/api/agent/chat", "/api/agent/status") else None
+                        cfg = providers.effective(db, uid, self.data)
                         provider_token = providers.active.set(cfg)
                     if method == "POST" and path.startswith("/api/"):
                         if env.get("HTTP_ORIGIN") and urlsplit(env["HTTP_ORIGIN"]).netloc != env.get("HTTP_HOST"):
@@ -304,7 +305,8 @@ class App:
             uid = user["id"]
             rows = db.execute(SIGHTING_QUERY+" WHERE f.user_id=? ORDER BY f.observed_at DESC,s.id DESC",(uid,))
             return {"user":user,"sightings":serialize(db,rows,private=True),"reunions":reunions(db,uid),
-                    "badges":community.badges(db, uid),"community_inbox":community.inbox(db, uid)}
+                    "badges":community.badges(db, uid),"community_inbox":community.inbox(db, uid),
+                    "community_notifications":community.notifications(db, uid)}
         if path == "/api/review":
             require(user,reviewer=True)
             rows = db.execute(SIGHTING_QUERY+" WHERE s.status='pending' AND NOT EXISTS "

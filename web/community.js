@@ -9,12 +9,13 @@ export function badgeList(badges = []) {
 }
 
 function estimate(topic) {
-    const values = topic.distribution;
+    const values = topic.distribution || {};
+    if (!Object.keys(values).length) return '';
     const rows = Object.entries(values).map(([key, value]) => {
         const label = topic.options.find(option => option.key === key)?.label || (key === 'unclear' ? '证据不足' : '候选档案');
         return '<li>' + esc(label) + ' <strong>' + Math.round(value * 100) + '%</strong></li>';
     });
-    return '<details><summary>' + (topic.calibrated ? '模型概率分布' : '初步判定权重（待校准）') +
+    return '<details><summary>' + (topic.calibrated ? '模型概率分布' : '身份概率估计') +
         '</summary><ul>' + rows.join('') + '</ul></details>';
 }
 
@@ -37,10 +38,14 @@ export function communityPage(main, data, page, refresh) {
             const headline = polling ? '帮忙辨认这只猫' : naming ? '为新猫命名' : '辨认结果';
             const end = topic.closes ? new Date(topic.closes * 1000).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai',hour12:false}) : '';
             const winner = topic.options.find(option => option.key === topic.result);
+            const discarded = {
+                tie: '最高票并列，该目击未收录。',
+                no_votes: '无人投票，该目击未收录。',
+                unclear: '投票认为照片证据不足，该目击未收录。',
+                unavailable: '得票最高的档案已变更，该目击未收录。',
+            };
             const outcome = topic.state === 'cancelled' ? '此条记录已变更' :
-                topic.result === 'no_votes' ? '截至结束时无人投票，保留待辨认。' :
-                topic.result === 'unclear' ? '证据不足，保留待辨认。' :
-                topic.result === 'new' ? '辨认为新猫。' : winner ? '已关联「' + winner.label + '」。' : '';
+                discarded[topic.result] || (topic.result === 'new' ? '已为这只新猫建档。' : winner ? '已关联「' + winner.label + '」。' : '');
             const counts = !polling && topic.closes !== null && topic.result ? '<ul>' + topic.options.map(option =>
                 '<li>' + esc(option.label) + ' · ' + Number(option.votes) + ' 票</li>').join('') + '</ul>' : '';
             const name = naming ? '<form data-name="' + id + '"><p class="hint">' +

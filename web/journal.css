@@ -429,6 +429,34 @@ body:has(#content[data-page="home"]) .mast .agent-fab {
 .record-camera p {
   font-size: .9rem;
 }
+.record-camera-actions {
+  margin-bottom: 12px;
+}
+.record-cloud-consent {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--journal-rule);
+  border-radius: 12px;
+  background: var(--journal-soft);
+  cursor: pointer;
+  font-size: .88rem;
+}
+.record-cloud-consent input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin: 2px 0 0;
+  padding: 0;
+  accent-color: var(--deep);
+}
+.record-cloud-consent small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: .8rem;
+}
 .record-reference {
   display: flex;
   align-items: center;
@@ -467,12 +495,38 @@ body:has(#content[data-page="home"]) .mast .agent-fab {
 .record-form textarea {
   background: var(--journal-soft);
 }
-.record-suggestion {
+.record-identity {
+  margin-block: 12px;
+  padding: 12px;
+  border-radius: 11px;
+  background: var(--journal-soft);
+}
+.record-identity h4,
+.record-identity p {
+  margin: 0 0 6px;
+}
+.record-identity dl {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+}
+.record-identity dl div {
   display: flex;
-  align-items: center;
-  gap: .4em;
-  margin: 12px 0;
-  font-size: .88rem;
+  justify-content: space-between;
+  gap: 12px;
+}
+.record-identity dt {
+  overflow-wrap: anywhere;
+}
+.record-identity dd {
+  margin: 0;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.record-identity small {
+  display: block;
+  margin-top: 5px;
+  color: var(--muted);
 }
 .record-preview {
   width: min(calc(100vw - 28px), 550px);

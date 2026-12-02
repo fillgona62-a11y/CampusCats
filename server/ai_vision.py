@@ -372,6 +372,7 @@ def compare_candidates_vlm(query_crop, candidate_items, *, allow_remote=False, t
         '  "verdict": "same_cat | different_cat | uncertain",\n'
         '  "best_candidate_index": 图中候选编号或 null,\n'
         '  "confidence": 0.0 到 1.0 之间的小数,\n'
+        f'  "identity_scores": 长度严格为 {len(candidate_items) + 2} 的小数数组，依次为每个编号是同一只猫、新猫、证据不足的概率，合计 1；仅有相同花色或角度不一致时增加证据不足的概率,\n'
         '  "matching_features": ["最多3条一致的局部花纹特征"],\n'
         '  "differences": ["最多3条观察到的差异或不确定点"],\n'
         '  "reason": "一句50字以内的中文比对拍板结论",\n'
@@ -438,6 +439,14 @@ def compare_candidates_vlm(query_crop, candidate_items, *, allow_remote=False, t
         except (TypeError, ValueError):
             conf = 0.5
 
+        scores = parsed.get("identity_scores")
+        if (isinstance(scores, list) and len(scores) == len(candidate_items) + 2
+                and all(type(score) in (int, float) and 0 <= score <= 1 for score in scores)
+                and .95 <= sum(scores) <= 1.05):
+            scores = [score / sum(scores) for score in scores]
+        else:
+            scores = None
+
         embedded_profile = None
         if parsed.get("coat") or parsed.get("breed"):
             b_conf = str(parsed.get("breed_confidence", "medium")).lower()
@@ -467,6 +476,7 @@ def compare_candidates_vlm(query_crop, candidate_items, *, allow_remote=False, t
             "verdict": verdict,
             "best_candidate_index": idx,
             "confidence": round(conf, 3),
+            "identity_scores": scores,
             "matching_features": [str(x).strip()[:40] for x in (parsed.get("matching_features") or []) if str(x).strip()][:3],
             "differences": [str(x).strip()[:40] for x in (parsed.get("differences") or []) if str(x).strip()][:3],
             "reason": str(parsed.get("reason", "")).strip()[:120],

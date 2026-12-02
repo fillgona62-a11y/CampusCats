@@ -162,7 +162,10 @@ function atlas(cats, mode) {
 }
 function entry(s) {
     const badge = s.identity_source === 'automatic' ? '<span class="pill confirmed">已自动归档</span>' : status(s.status);
-    return `<article class="entry">${img('/media/thumb/' + Number(s.id) + '.jpg', '目击照片', 'loading="lazy"')}<div><h3>${s.cat_id ? `<a href="#cat/${Number(s.cat_id)}">${esc(s.cat_name || '已建档的猫')}</a>` : '目击记录 #' + Number(s.id)}</h3><p>${esc(s.area)} · ${esc(date(s.observed_at))}${typeof s.latitude === 'number' && typeof s.longitude === 'number' ? ` · 坐标 ${s.latitude.toFixed(4)}, ${s.longitude.toFixed(4)}` : ''}</p>${badge}${s.note ? `<p>${esc(s.note)}</p>` : ''}</div>${s.frame_id ? `<a class="link" href="#encounter/${Number(s.frame_id)}">查看这次相遇</a>` : ''}</article>`;
+    const estimate = s.identity_estimate?.choices?.length ? `<details><summary>提交时的身份概率估计</summary><ul>${
+        s.identity_estimate.choices.map(({name, weight}) => `<li>${esc(name)} · ${(Number(weight) * 100).toLocaleString('zh-CN', {maximumFractionDigits: 2})}%</li>`).join('')
+    }</ul></details>` : '';
+    return `<article class="entry">${img('/media/thumb/' + Number(s.id) + '.jpg', '目击照片', 'loading="lazy"')}<div><h3>${s.cat_id ? `<a href="#cat/${Number(s.cat_id)}">${esc(s.cat_name || '已建档的猫')}</a>` : '目击记录 #' + Number(s.id)}</h3><p>${esc(s.area)} · ${esc(date(s.observed_at))}${typeof s.latitude === 'number' && typeof s.longitude === 'number' ? ` · 坐标 ${s.latitude.toFixed(4)}, ${s.longitude.toFixed(4)}` : ''}</p>${badge}${s.note ? `<p>${esc(s.note)}</p>` : ''}${estimate}</div>${s.frame_id ? `<a class="link" href="#encounter/${Number(s.frame_id)}">查看这次相遇</a>` : ''}</article>`;
 }
 function catPage({ cat, sightings }, allCats = []) {
     const reviewer = session?.role === 'reviewer';
@@ -335,10 +338,16 @@ async function saveReunion(r, element) {
 }
 function me(data) {
     const { user, sightings, reunions } = data;
+    const inbox = Number(data.community_inbox) || 0;
+    const messages = data.community_notifications || [];
     main.innerHTML = `<div class="narrow">${back('#home', '返回首页')}${head('我的手记', `${user.nickname} · ${user.email}`, `<button class="btn light" id="logout">退出登录</button>`)}
  ${user.role === 'reviewer' ? btn('#review', '进入维护工作台', 'review', 'light') : ''}
  <a class="album-shortcut" href="#album">${icon('book')}<div><strong>我的猫册</strong><small>按校园区域翻看你遇见的猫</small></div>${icon('arrow')}</a>
  <div class="actions">${btn('#atlas/favorites', '我的收藏', 'bookmark', 'light')}${installedAndroid ? btn('#device', '本机草稿', 'image', 'light') : ''}</div>
+ ${inbox || messages.length ? `<section class="surface"><h2>站内消息</h2>
+     ${inbox ? `<div class="actions">${btn('#community', `参与辨认和命名（${inbox} 项）`, 'chat', 'light')}</div>` : ''}
+     ${messages.map(message => `<article class="sheet"><strong>${esc(message.title)}</strong><p>${esc(message.message)}</p><small>目击 #${Number(message.sighting_id)} · ${esc(date(message.created))}</small></article>`).join('')}
+ </section>` : ''}
  <section class="surface"><h2>我的徽章</h2>${badgeList(data.badges)}</section>
  <div class="section-head"><h2>重遇卡片</h2></div>${reunions.length ? reunions.map((r, i) => `<article class="recap"><h2>${esc(r.cat_name)} <span>相隔 ${Number(r.days)} 天</span></h2><div class="compare">${[[r.first_photo_url, r.first_at, '初次目击'], [r.last_photo_url, r.last_at, '最近目击']].map(([url, when, title]) => `<figure>${img(url, title, 'loading="lazy"')}<figcaption>${title} · ${esc(date(when))}</figcaption></figure>`).join('')}</div><button type="button" class="btn light" data-export="${i}">生成可保存卡片</button><div class="export-result"></div></article>`).join('') : empty('time', '下一次相遇，会留下对照', '再次记录同一只猫并确认身份后，就能在这里看到两次目击的照片。')}
  <div class="section-head"><h2>我的目击</h2><span>${sightings.length} 条</span></div><div class="stack">${sightings.length ? sightings.map(entry).join('') : empty('camera', '还没有目击记录', '在校园偶遇一只猫时，拍下一张照片。', btn('#capture', '记录目击', 'camera'))}</div>
@@ -547,8 +556,11 @@ async function route() {
             }
             clean = capturePage(main, reply => {
                 if (draft) device.removeNote(draft.id).catch(() => notice('已上传，可在本机草稿中删除原稿。'));
-                if (reply.community?.length) {
-                    notice(reply.community.some(topic => topic.state === 'private_name') ? '发现了新猫，请在论坛为它命名。' : '需要辨认的目击已发布到校园猫论坛。');
+                const newCat = reply.community?.some(topic => topic.state === 'private_name');
+                const poll = reply.community?.some(topic => topic.state === 'poll');
+                if (newCat || poll) {
+                    const actions = [newCat && '发现了新猫。你拥有命名权。', poll && '待辨认的目击已发起 24 小时投票。'];
+                    notice(actions.filter(Boolean).join(''));
                     location.hash = 'community';
                 } else {
                     location.hash = 'encounter/' + reply.sightings[0].frame_id;

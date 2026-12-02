@@ -97,7 +97,7 @@ export function encounterPage(main, frame, selectedId) {
             const confirmed = s.status === 'confirmed';
             const title = confirmed ? s.cat_name : (s.status === 'pending' ? '等待辨认' : '未采纳的目击');
             const detail = confirmed ? (s.encounter_number === 1 ? '这是你第一次遇见它。' : '这是你第 ' + Number(s.encounter_number) + ' 次遇见它。') :
-                (s.status === 'pending' ? '照片已保存。身份确认后，这只猫会出现在你的猫册里。' : '这条目击已结束审核。');
+                (s.status === 'pending' ? '照片已保存。身份确认后，这只猫会出现在你的猫册里。' : '这条目击未收录。');
             return `<article class="encounter-card" id="encounter-cat-${Number(s.id)}" tabindex="-1">
                 ${img('/media/crop/' + Number(s.id) + '.jpg', '本次目击的第 ' + (index + 1) + ' 只猫', 'loading="lazy"')}
                 <div>${frame.sightings.length > 1 ? `<small>同框 · 第 ${index + 1} 只</small>` : ''}

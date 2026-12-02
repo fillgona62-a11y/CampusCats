@@ -94,6 +94,10 @@ CREATE TABLE IF NOT EXISTS community_votes (
     choice TEXT NOT NULL,
     UNIQUE(sighting_id,user_id)
 );
+CREATE TABLE IF NOT EXISTS community_notifications (
+    sighting_id INTEGER PRIMARY KEY REFERENCES community_topics ON DELETE CASCADE,
+    created_at INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS frames_by_owner ON frames(user_id,observed_at);
 CREATE TABLE IF NOT EXISTS spot_checks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

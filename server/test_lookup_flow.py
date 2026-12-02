@@ -49,11 +49,11 @@ class LookupFlowTests(unittest.TestCase):
             self.assertTrue(result["combined"])
             self.assertEqual(result["detected_boxes"], [box])
             item, = result["results"]
-            self.assertEqual(item["record_status"]["status"], "no_reference")
+            self.assertEqual(item["record_status"]["status"], "no_candidate")
             self.assertEqual(item["ai_profile"]["source"], "combined")
             self.assertNotIn("vlm_compare", item)
             self.assertNotIn("warnings", item)
-            self.assertNotIn("identity_estimate", item)
+            self.assertEqual(item["identity_estimate"]["decision"], "new")
             scan.update(cats=[], evaluated=False)
             with self.assertRaises(Problem) as no_local:
                 self.lookup("auto", True, require_combined=True)
@@ -78,7 +78,7 @@ class LookupFlowTests(unittest.TestCase):
             self.assertIsNone(row["ai_profile"])
             cloud.assert_called_once()
 
-    def test_combined_identity_requires_agreement_with_local_ranking(self):
+    def test_combined_identity_can_follow_strong_cloud_evidence(self):
         box = [0, 0, 1, 1]
         candidates = [
             {"id": 11, "name": "奶糖", "distance": 0.06, "coat": "纯白", "photo_url": "/media/crop/11.jpg"},
@@ -95,8 +95,8 @@ class LookupFlowTests(unittest.TestCase):
              mock.patch("catalog._load_candidate_crops", return_value=candidates), \
              mock.patch("ai_vision.compare_candidates_vlm", return_value=cloud):
             conflict, = self.lookup("auto", True, require_combined=True)["results"]
-            self.assertEqual(conflict["record_status"]["status"], "ambiguous")
-            self.assertIsNone(conflict["record_status"]["top_cat_id"])
+            self.assertEqual(conflict["identity_estimate"]["decision"], "existing")
+            self.assertEqual(conflict["record_status"]["top_cat_id"], 22)
             self.assertNotIn("distance", conflict["candidates"][0])
             cloud["best_candidate_index"] = 1
             agreement, = self.lookup("auto", True, require_combined=True)["results"]
@@ -104,7 +104,7 @@ class LookupFlowTests(unittest.TestCase):
             self.assertEqual(agreement["record_status"]["top_cat_id"], 11)
             cloud["verdict"] = "different_cat"
             different, = self.lookup("auto", True, require_combined=True)["results"]
-            self.assertEqual(different["record_status"]["status"], "ambiguous")
+            self.assertEqual(different["identity_estimate"]["decision"], "new")
             self.assertIsNone(different["record_status"]["top_cat_id"])
 
     def test_detected_boxes_reuse_the_first_scan(self):

@@ -15,6 +15,7 @@ import ai_vision
 import clip_classifier
 import detector
 import face_match
+import identity
 from face_match import automatic_match
 from media import Problem, canonical_photo, prepare, save_media, validate_boxes
 from vision import DEFAULT_MAX_DISTANCE, MODEL_VERSION, analyze_crop, assess_db_match, distance_to_similarity, pixel_box, rank_candidates
@@ -37,6 +38,8 @@ CARE_VALUES = ("school", "attention", "adopted", "memorial")
 _REF_CACHE_LOCK = threading.Lock()
 _REF_CACHE = OrderedDict()
 _EXTRA_LOOKUP_WORKERS = threading.BoundedSemaphore(2)
+_DECISION_CACHE_LOCK = threading.Lock()
+_DECISION_CACHE = OrderedDict()
 _COMBINED_UNAVAILABLE = "联合辨认暂不可用，请稍后重试。"
 _COMBINED_RETRY_PHOTO = "暂时无法确认画面中的猫，请补拍清晰照片或调整框选。"
 
@@ -182,7 +185,7 @@ def save_favorite(db, uid, cid, saved):
 
 SIGHTING_QUERY = """
  SELECT s.id,s.box,s.analysis,s.status,s.cat_id,s.suggested_cat_id,c.name AS cat_name,
-        CASE WHEN a.sighting_id IS NOT NULL THEN 'automatic'
+        CASE WHEN a.sighting_id IS NOT NULL OR json_extract(s.analysis,'$.machine_linked')=1 THEN 'automatic'
              WHEN s.status='confirmed' THEN 'reviewed' END AS identity_source,
         f.id AS frame_id,f.observed_at,f.area,f.note,f.latitude,f.longitude,f.location_accuracy
  FROM sightings s JOIN frames f ON f.id=s.frame_id LEFT JOIN cats c ON c.id=s.cat_id
@@ -219,6 +222,7 @@ def references(db):
             LEFT JOIN auto_identity a ON a.sighting_id=s.id
             WHERE s.status='confirmed' AND a.sighting_id IS NULL
             AND json_extract(s.analysis,'$.usable')=1 AND json_extract(s.analysis,'$.version')=?
+            AND COALESCE(json_extract(s.analysis,'$.machine_linked'),0)=0
         ) SELECT id,cat_id,analysis,crop,box,image,day FROM (
             SELECT reviewed.*, ROW_NUMBER() OVER(PARTITION BY cat_id ORDER BY within_day,id DESC) AS n FROM reviewed
         ) WHERE n<=12 ORDER BY cat_id,n
@@ -233,10 +237,10 @@ def references(db):
     return parsed
 
 
-def matched_profiles(analysis, refs, cats, *, limit=3, area=""):
+def matched_profiles(analysis, refs, cats, *, limit=3, area="", max_distance=DEFAULT_MAX_DISTANCE):
     cat_areas = {cid: c.get("area", "") for cid, c in cats.items()}
     candidates = []
-    for match in rank_candidates(analysis, refs, limit=limit, area=area, cat_areas=cat_areas):
+    for match in rank_candidates(analysis, refs, limit=limit, max_distance=max_distance, area=area, cat_areas=cat_areas):
         target = match["reference_id"]
         candidates.append(dict(
             cats[match["cat_id"]],
@@ -379,9 +383,12 @@ def _combined_appearance(crop, cloud_profile, gate):
     local_profile = ai_vision.classify_cat_crop(
         crop, allow_remote=False, precomputed_clip=gate.get("clip_analysis")
     ) or {}
-    coats_conflict = _coat_conflict(local_profile.get("coat"), cloud_profile.get("coat"))
+    coats_conflict = local_profile.get("source") != "local_heuristic" and _coat_conflict(
+        local_profile.get("coat"), cloud_profile.get("coat")
+    )
     return {
         "source": "combined",
+        "model": cloud_profile.get("model"),
         "coat": "花色待确认" if coats_conflict else cloud_profile.get("coat", "花色待确认"),
         "breed": "未知" if coats_conflict or cloud_profile.get("breed_confidence") == "low"
         else cloud_profile.get("breed", "未知"),
@@ -390,7 +397,70 @@ def _combined_appearance(crop, cloud_profile, gate):
     }
 
 
+def _decision_cache_key(snapshot, photo, boxes, area, uid):
+    cfg = ai_vision.llm_config()
+    if snapshot is None or not uid or cfg.get("scope") == "personal":
+        return None
+    key_digest = hashlib.sha256((cfg.get("api_key") or "").encode()).hexdigest()
+    return (snapshot, uid, _review_digest(photo, boxes), area, cfg.get("base_url"),
+            cfg.get("vision_model"), cfg.get("scope"), key_digest)
+
+
+def _remember_decision(key, results):
+    if key is None:
+        return
+    with _DECISION_CACHE_LOCK:
+        _DECISION_CACHE[key] = (time.monotonic() + 120, results)
+        _DECISION_CACHE.move_to_end(key)
+        while len(_DECISION_CACHE) > 64:
+            _DECISION_CACHE.popitem(last=False)
+
+
+def _cached_decision(key):
+    if key is None:
+        return None
+    with _DECISION_CACHE_LOCK:
+        deadline, results = _DECISION_CACHE.get(key, (0, None))
+        if deadline > time.monotonic():
+            return results
+        _DECISION_CACHE.pop(key, None)
+        return None
+
+
+def _recognize_identity(crop, analysis, gate, cats, refs, area, media_dir, deadline, *, cloud_ready, config):
+    usable = bool(analysis and analysis["usable"])
+    candidates = matched_profiles(analysis, refs, cats, limit=5, area=area, max_distance=1.0) if usable else []
+    if candidates and media_dir is not None:
+        candidates = face_match.rerank_with_local_features(crop, candidates, refs, media_dir)[:5]
+    pictured = _load_candidate_crops(candidates, refs, media_dir) if candidates and media_dir is not None else []
+    timeout = min(30, deadline - time.monotonic() - 1)
+    comparison = None
+    cloud_profile = None
+    if cloud_ready and timeout >= 1:
+        if pictured:
+            comparison = ai_vision.compare_candidates_vlm(
+                crop, pictured, allow_remote=True, timeout=timeout, require_species=True
+            )
+            cloud_profile = comparison.get("ai_profile") if comparison else None
+        else:
+            cloud_profile = ai_vision.classify_cat_crop(crop, allow_remote=True, timeout=timeout, require_remote=True)
+    judgment = comparison or cloud_profile
+    if not judgment or judgment.get("source") != "vlm" or type(judgment.get("is_cat")) is not bool:
+        comparison = cloud_profile = judgment = None
+    cloud_cat = judgment["is_cat"] if judgment else None
+    local_cat = gate["is_cat"] if gate["checked"] else None
+    estimate = identity.estimate(
+        candidates, pictured, comparison if local_cat is True else None, cats, config=config,
+        usable=usable and local_cat is not False and cloud_cat is not False,
+        cloud_cat=local_cat is True and cloud_cat is True,
+    )
+    appearance = _combined_appearance(crop, cloud_profile, gate) if usable and cloud_cat else None
+    return estimate, pictured, cloud_cat, appearance
+
+
 def _identify_combined(db, image, boxes, mode, area, media_dir, deadline):
+    import community
+
     scan = detector.inspect_image_subjects(image)
     local_evaluated = scan.get("evaluated") or scan.get("clip_species") is not None
     detected_boxes = None
@@ -415,6 +485,7 @@ def _identify_combined(db, image, boxes, mode, area, media_dir, deadline):
         boxes = detected_boxes
 
     cats, refs, reference_count = _identify_references(db)
+    config = community.calibration()
 
     def identify_one(box):
         gate = detector.verify_box_is_cat(image, box, frame_info=scan, require_evidence=True)
@@ -424,30 +495,14 @@ def _identify_combined(db, image, boxes, mode, area, media_dir, deadline):
         crop = image.crop(pixel_box(image, box)).convert("RGB")
         analysis = analyze_crop(image, box) if local_cat is True else None
         usable = bool(analysis and analysis["usable"])
-        candidates = matched_profiles(analysis, refs, cats, limit=5, area=area) if usable else []
-        if candidates and media_dir is not None:
-            candidates = face_match.rerank_with_local_features(crop, candidates, refs, media_dir)[:5]
-        local_match = assess_db_match(candidates, reference_count, area=area, usable=usable)
-        pictured = _load_candidate_crops(candidates, refs, media_dir) if candidates and media_dir is not None else []
-        timeout = min(30, deadline - time.monotonic() - 1)
-        if timeout < 1:
-            raise Problem(_COMBINED_UNAVAILABLE, 503)
-        comparison = None
-        if pictured:
-            comparison = ai_vision.compare_candidates_vlm(
-                crop, pictured, allow_remote=True, timeout=timeout, require_species=True
-            )
-            judgment = comparison
-            cloud_profile = comparison.get("ai_profile") if comparison else None
-        else:
-            judgment = cloud_profile = ai_vision.classify_cat_crop(
-                crop, allow_remote=True, timeout=timeout, require_remote=True
-            )
-        if not judgment or judgment.get("source") != "vlm" or type(judgment.get("is_cat")) is not bool:
+        estimate, pictured, cloud_cat, appearance = _recognize_identity(
+            crop, analysis, gate, cats, refs, area, media_dir, deadline, cloud_ready=True, config=config
+        )
+        if cloud_cat is None:
             raise Problem(_COMBINED_UNAVAILABLE, 502)
 
-        cloud_cat = judgment["is_cat"]
-        result = {"box": box, "usable": usable, "not_cat": False, "candidates": [], "ai_profile": None}
+        result = {"box": box, "usable": usable, "not_cat": False, "candidates": [],
+                  "ai_profile": None, "identity_estimate": estimate}
         if local_cat is not True or not cloud_cat:
             # An uncertain or disagreeing crop must not generate an upload recommendation.
             status = assess_db_match([], reference_count, area=area, not_cat=True,
@@ -458,25 +513,23 @@ def _identify_combined(db, image, boxes, mode, area, media_dir, deadline):
             return dict(result, usable=False, not_cat=True, record_status=status)
 
         status = assess_db_match([], reference_count, area=area, usable=usable)
-        if usable and reference_count:
-            # Use the original snapshot of the local ranking before the cloud can change the top candidate.
-            index = comparison.get("best_candidate_index") if comparison else None
-            picked = pictured[index - 1] if type(index) is int and 1 <= index <= len(pictured) else None
-            confident = bool(comparison and comparison.get("confidence", 0) >= 0.55)
-            if (picked and confident and comparison.get("verdict") == "same_cat"
-                    and local_match["status"] == "possible_match" and picked["id"] == local_match["top_cat_id"]):
-                status = dict(local_match, summary=f"综合辨认后，最可能是「{picked['name']}」。请对照参考照片核实。")
-            elif candidates:
-                status.update(status="ambiguous", summary="暂时无法确认是哪只猫，可对照候选照片。")
+        if usable:
+            if estimate["decision"] == "existing":
+                top = next(item for item in pictured if str(item["id"]) == estimate["choice"])
+                status.update(status="possible_match", top_cat_id=top["id"], top_cat_name=top["name"],
+                              summary=f"联合辨认结果为「{top['name']}」，提交后将自动归入档案。")
+            elif estimate["decision"] == "new":
+                status.update(status="no_candidate", summary="联合辨认倾向为新猫，提交后将自动建档。")
             else:
-                status["summary"] = "未找到可比对的参考照，身份待确认。"
+                status.update(status="ambiguous", summary="证据不足，提交后将由校园用户投票辨认。")
             result["candidates"] = [
-                {key: item[key] for key in ("id", "name", "coat", "photo_url", "thumbnail_url")
+                {key: item[key] for key in ("id", "name", "coat", "photo_url", "thumbnail_url", "reference_id")
                  if key in item}
-                for item in pictured
+                for item in sorted(pictured, key=lambda item: (
+                    str(item["id"]) != estimate["choice"],
+                ))
             ]
-        return dict(result, record_status=status,
-                    ai_profile=_combined_appearance(crop, cloud_profile, gate) if usable else None)
+        return dict(result, record_status=status, ai_profile=appearance)
 
     response = {
         "combined": True,
@@ -507,7 +560,13 @@ def identify(db, body, media_dir=None, *, reviewer_uid=None):
             raise Problem("联合辨认支持自动或手动框选。")
         if not cloud_vlm_ready:
             raise Problem(_COMBINED_UNAVAILABLE, 503)
-        return _identify_combined(db, image, boxes, mode, area, media_dir, deadline)
+        before = _ref_cache_key(db)
+        result = _identify_combined(db, image, boxes, mode, area, media_dir, deadline)
+        reviewed_boxes = [item["box"] for item in result["results"]]
+        if reviewed_boxes and before == _ref_cache_key(db):
+            key = _decision_cache_key(before, body["photo"], reviewed_boxes, area, reviewer_uid)
+            _remember_decision(key, result["results"])
+        return result
 
     frame_info = None
     detected_boxes = None
@@ -722,6 +781,8 @@ def serialize(db, rows, *, private=False):
             sighting["frame_url"] = f"/media/frame/{frame_id}.jpg"
             sighting["quality"] = analysis["warnings"]
             sighting["coat_hint"] = analysis.get("coat_hint", "")
+            if "identity_estimate" in analysis:
+                sighting["identity_estimate"] = analysis["identity_estimate"]
             if sighting["status"] == "pending" and analysis["usable"]:
                 if refs is None:
                     cats = catalog(db)
@@ -736,11 +797,51 @@ def serialize(db, rows, *, private=False):
     return result
 
 
+def _recognize_upload(db, media_dir, uid, photo, boxes, area, targets, cloud_allowed):
+    import community
+
+    before = _ref_cache_key(db)
+    cloud_ready = cloud_allowed and ai_vision.has_cloud_vlm() and ai_vision.llm_config().get("scope") != "personal"
+    if cloud_ready:
+        cached = _cached_decision(_decision_cache_key(before, photo, boxes, area, uid))
+        if cached is not None:
+            return cached, before
+    _, image = canonical_photo(photo)
+    cats, refs, _ = _identify_references(db)
+    scan = detector.inspect_image_subjects(image)
+    deadline = time.monotonic() + 45
+    analyses = {tuple(box): analysis for box, _, _, analysis, _ in targets}
+    config = community.calibration()
+
+    def recognize(box):
+        gate = detector.verify_box_is_cat(image, box, frame_info=scan, require_evidence=True)
+        # Some detector configurations cannot inspect a crop, but a full-frame cat
+        # detection that overlaps it is still positive local evidence.
+        if not gate["checked"] and any(detector._boxes_overlap(box, item["box"]) for item in scan["cats"]):
+            gate = dict(gate, checked=True, is_cat=True)
+        local_cat = gate["is_cat"] if gate["checked"] else None
+        crop = image.crop(pixel_box(image, box)).convert("RGB")
+        estimate, _, cloud_cat, appearance = _recognize_identity(
+            crop, analyses[tuple(box)], gate, cats, refs, area, media_dir, deadline, cloud_ready=cloud_ready, config=config
+        )
+        not_a_cat = (cloud_cat is False and local_cat is not True) or (
+            cloud_cat is None and local_cat is False and gate.get("non_cat_type") in ("person", "dog")
+        )
+        return {"identity_estimate": estimate, "ai_profile": appearance,
+                "record_status": {"status": "not_a_cat" if not_a_cat else "ambiguous"}}
+
+    return _identify_boxes(boxes, recognize, cloud_ready), before
+
+
 def upload(db, media_dir, uid, body):
     import community
 
-    publish_to_forum = body.get("community") is True
-    confidence_config = community.calibration() if publish_to_forum else None
+    server_decision = "cloud_photo" in body
+    cloud_allowed = body.get("cloud_photo") is True
+    if server_decision and type(body["cloud_photo"]) is not bool:
+        raise Problem("联合辨认授权选项无效。")
+    publish_to_forum = server_decision or body.get("community") is True
+    confidence_config = community.calibration() if publish_to_forum and not server_decision else None
     key = field(body, "request_id", 80, required=True)
     if not re.fullmatch(r"[A-Za-z0-9_-]+", key):
         raise Problem("提交编号无效，请重试。")
@@ -788,6 +889,8 @@ def upload(db, media_dir, uid, body):
         fingerprint_fields.append(False)
     if publish_to_forum:
         fingerprint_fields.append("community")
+    if server_decision:
+        fingerprint_fields.append({"cloud_photo": cloud_allowed})
     fingerprint = hashlib.sha256(json.dumps(fingerprint_fields, separators=(",", ":")).encode()).hexdigest()
 
     def previous():
@@ -806,8 +909,8 @@ def upload(db, media_dir, uid, body):
             automatic = False
         for cat_id in selected:
             one(db, "SELECT 1 FROM sightings WHERE cat_id=? AND status='confirmed'", cat_id)
-        ref_revision = revision(db) if automatic else None
-        refs = references(db) if automatic else []
+        ref_revision = revision(db) if automatic and not server_decision else None
+        refs = references(db) if automatic and not server_decision else []
         if refs:
             machine_only = {r[0] for r in db.execute(
                 "SELECT sighting_id FROM community_topics WHERE closes IS NULL AND result='new'"
@@ -819,7 +922,7 @@ def upload(db, media_dir, uid, body):
                 reference_days[cat_id].add(ref["day"])
         if not any(len(days) >= 2 for days in reference_days.values()):
             refs = []
-        if not reviewed and (detector.is_enabled() or clip_classifier.is_enabled()):
+        if not server_decision and not reviewed and (detector.is_enabled() or clip_classifier.is_enabled()):
             _, check_img = canonical_photo(body.get("photo"))
             for box in boxes:
                 gate = detector.verify_box_is_cat(check_img, box)
@@ -831,6 +934,15 @@ def upload(db, media_dir, uid, body):
             if frame_id is None:
                 raise Problem("这张相同的照片已提交过，请使用本次目击的新照片。", 409)
         if frame_id is None:
+            decisions, decision_snapshot = _recognize_upload(
+                db, media_dir, uid, body.get("photo"), boxes, area, targets, cloud_allowed
+            ) if server_decision else ([], None)
+            if any(item["record_status"]["status"] == "not_a_cat" for item in decisions):
+                raise Problem("这张照片没有可确认的猫咪，请使用清晰的猫咪照片重新提交。", 422)
+            decision_counts = Counter(
+                item["identity_estimate"]["choice"] for item in decisions
+                if item["identity_estimate"]["decision"] == "existing"
+            )
             matches = []
             for _, _, _, analysis, features in targets:
                 ranked = rank_candidates(analysis, refs, limit=7) if features is not None else []
@@ -849,6 +961,7 @@ def upload(db, media_dir, uid, body):
                         one(db, "SELECT 1 FROM sightings WHERE cat_id=? AND status='confirmed'",cat_id)
                     if db.execute("SELECT 1 FROM frames WHERE image=?", (filename,)).fetchone():
                         raise Problem("这张相同的照片已提交过，请使用本次目击的新照片。", 409)
+                    snapshot_current = server_decision and decision_snapshot == _ref_cache_key(db)
                     frame_id = db.execute("""
                         INSERT INTO frames(user_id,request_id,request_hash,image,area,note,observed_at,latitude,longitude,location_accuracy)
                         VALUES(?,?,?,?,?,?,?,?,?,?)""", (uid, key, fingerprint, filename, area, note, observed or iso(), lat, lng, acc)).lastrowid
@@ -856,9 +969,38 @@ def upload(db, media_dir, uid, body):
                     if proposed and ref_revision == revision(db):
                         current_refs = {ref["_reference_id"] for _, ref in references(db)}
                     for index, ((box, crop, thumb, analysis, _), suggestion, match) in enumerate(zip(targets,suggestions,matches)):
+                        if server_decision:
+                            identity_result = decisions[index]
+                            estimate = identity_result["identity_estimate"]
+                            probabilities = {choice["key"]: choice["weight"] for choice in estimate["choices"]}
+                            choice = estimate["choice"]
+                            route = estimate["decision"] if snapshot_current else "poll"
+                            if route == "existing" and decision_counts[choice] != 1:
+                                route = "poll"
+                            analysis["identity_estimate"] = (
+                                estimate if route == estimate["decision"] else dict(estimate, decision="poll", choice=None)
+                            )
+                            appearance = identity_result.get("ai_profile") or {}
+                            coat = appearance.get("coat")
+                            if coat and coat not in ("花色待确认", "花色待补充"):
+                                analysis["coat_hint"] = coat
+                            if route == "existing":
+                                analysis["machine_linked"] = True
                         record = db.execute("INSERT INTO sightings(frame_id,box,crop,analysis,suggested_cat_id) "
                                             "VALUES(?,?,?,?,?)",(frame_id,json.dumps(box),crop,json.dumps(analysis),suggestion))
                         db.execute("INSERT INTO thumbnails(sighting_id,image) VALUES(?,?)",(record.lastrowid,thumb))
+                        if server_decision:
+                            if route == "existing":
+                                cat_id = int(choice)
+                                db.execute("UPDATE sightings SET status='confirmed',cat_id=? WHERE id=?", (cat_id, record.lastrowid))
+                                audit(db, uid, "identity", record.lastrowid, ["pending", None], ["confirmed", cat_id],
+                                      f"系统联合辨认归档（估计概率 {probabilities[choice]:.1%}）")
+                            elif route == "new":
+                                community.create_cat(db, record.lastrowid, uid, "private_name", probabilities, estimate["calibrated"])
+                            else:
+                                community.publish(db, record.lastrowid, uid, suggestion=suggestion,
+                                                  probabilities=probabilities, calibrated=estimate["calibrated"])
+                            continue
                         linked = False
                         if match:
                             cat_id, first_reference, second_reference = match
@@ -892,8 +1034,8 @@ def upload(db, media_dir, uid, body):
     rows = db.execute(SIGHTING_QUERY + " WHERE f.id=? ORDER BY s.id", (frame_id,))
     reply = {"sightings": serialize(db, rows, private=True)}
     if publish_to_forum:
-        reply["community"] = [dict(row) for row in db.execute("""
-            SELECT t.sighting_id,t.state FROM community_topics t JOIN sightings s ON s.id=t.sighting_id
+        reply["community"] = [dict(row, distribution=json.loads(row["distribution"])) for row in db.execute("""
+            SELECT t.sighting_id,t.state,t.distribution FROM community_topics t JOIN sightings s ON s.id=t.sighting_id
             WHERE s.frame_id=? ORDER BY s.id
         """, (frame_id,))]
     return reply
@@ -924,7 +1066,7 @@ def review_identity(db, actor, sid, body):
     action = field(body, "action", 12, required=True)
     reason = field(body, "reason", 800, required=True)
     db.execute("BEGIN IMMEDIATE")
-    row = one(db, "SELECT frame_id,status,cat_id FROM sightings WHERE id=?", sid)
+    row = one(db, "SELECT frame_id,status,cat_id,analysis FROM sightings WHERE id=?", sid)
     if action == "reopen":
         if row["status"] == "pending":
             raise Problem("这条记录已经在审核队列中。", 409)
@@ -955,7 +1097,9 @@ def review_identity(db, actor, sid, body):
             status = "rejected"
         else:
             raise Problem("无效的审核操作。")
-    db.execute("UPDATE sightings SET status=?,cat_id=? WHERE id=?", (status, cat_id, sid))
+    analysis = json.loads(row["analysis"])
+    analysis.pop("machine_linked", None)
+    db.execute("UPDATE sightings SET status=?,cat_id=?,analysis=? WHERE id=?", (status, cat_id, json.dumps(analysis), sid))
     db.execute("""UPDATE community_topics SET state='cancelled',cat_id=NULL,result=NULL
                   WHERE sighting_id=? AND state!='closed'""", (sid,))
     db.execute("DELETE FROM auto_identity WHERE sighting_id=?", (sid,))
@@ -1158,7 +1302,8 @@ def personal_album(db, uid):
 def encounter_receipt(db, uid, frame_id):
     frame = one(db, "SELECT area,observed_at FROM frames WHERE id=? AND user_id=?", frame_id, uid)
     rows = db.execute("""
-        SELECT s.id,s.status,s.cat_id,c.name AS cat_name,a.sighting_id IS NOT NULL AS automatic,
+        SELECT s.id,s.status,s.cat_id,c.name AS cat_name,
+               a.sighting_id IS NOT NULL OR COALESCE(json_extract(s.analysis,'$.machine_linked'),0)=1 AS automatic,
                CASE WHEN s.cat_id IS NOT NULL THEN (
                    SELECT COUNT(*) FROM sightings p JOIN frames f ON f.id=p.frame_id
                    WHERE p.cat_id=s.cat_id AND f.user_id=? AND (f.observed_at,p.id)<=(?,s.id)
