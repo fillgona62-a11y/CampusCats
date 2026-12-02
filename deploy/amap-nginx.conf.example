@@ -33,6 +33,20 @@ location ^~ /_AMapService/ {
         set $args "$args&jscode=$campus_amap_jscode";
         proxy_pass https://fmap01.amap.com/v3/vectormap;
     }
+
+    location = /_AMapService/v3/geocode/regeo {
+        limit_except GET { deny all; }
+        if ($args ~* "(^|&)jscode(=|&|$)") { return 400; }
+        set $args "$args&jscode=$campus_amap_jscode";
+        # The SDK requests a JSONP callback, but the upstream labels it JSON.
+        set $campus_amap_geocode_type "application/json; charset=utf-8";
+        if ($arg_callback != "") { set $campus_amap_geocode_type "application/javascript; charset=utf-8"; }
+        proxy_hide_header Set-Cookie;
+        proxy_hide_header Content-Type;
+        add_header Content-Type $campus_amap_geocode_type always;
+        add_header X-Content-Type-Options nosniff always;
+        proxy_pass https://restapi.amap.com/v3/geocode/regeo;
+    }
 }
 
 location = /__amap_redirect_blocked {
