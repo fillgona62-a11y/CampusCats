@@ -1,167 +1,152 @@
-name: Build Android APK
+name: Android APK
 
 on:
-  workflow_dispatch:
   push:
     branches: [main]
     paths:
       - 'mobile/android/**'
-      - 'web/**'
       - 'downloads/CampusCats-Android.apk'
       - 'downloads/android-release.json'
       - 'server/android-release-signer.txt'
       - '.github/workflows/build-apk.yml'
+  pull_request:
+    paths:
+      - 'mobile/android/**'
+      - 'downloads/CampusCats-Android.apk'
+      - 'downloads/android-release.json'
+      - 'server/android-release-signer.txt'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Build a test APK, sign a candidate, or publish an official update
+        type: choice
+        options: [test, signed, publish]
+        default: test
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: android-release-${{ github.ref }}
+  group: android-apk-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  build-apk:
+  build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Verify published APK and version metadata
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Verify the published APK and update metadata
         run: |
-          BT=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+          BT=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
           python3 mobile/android/release.py --build-tools "$BT"
-
-      - name: Build Android APK
-        run: |
-          set -euo pipefail
-          BT=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
-          PLAT=$(ls -d "$ANDROID_HOME/platforms/android-"* | sort -V | tail -n 1)
-          ANDROID_JAR="$PLAT/android.jar"
-          echo "Using build-tools=$BT platform=$PLAT"
-
-          WORK="$RUNNER_TEMP/apk-build"
-          rm -rf "$WORK"
-          mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/res" "$WORK/assets" "$WORK/src"
-
-          javac -encoding UTF-8 -Xlint:-options -source 8 -target 8 \
-            -sourcepath "$WORK/src" -classpath "$ANDROID_JAR" \
-            -d "$WORK/classes" mobile/android/src/campus/cats/*.java
-
-          jar cf "$WORK/app.jar" -C "$WORK/classes" .
-          "$BT/d8" --min-api 26 --lib "$ANDROID_JAR" --output "$WORK/dex" "$WORK/app.jar"
-
-          cp -r mobile/android/res/* "$WORK/res/"
-          python3 - << 'PY'
-          import xml.etree.ElementTree as ET
-          p = "$WORK/res/values/config.xml".replace("$WORK", __import__("os").environ["RUNNER_TEMP"] + "/apk-build")
-          tree = ET.parse(p)
-          for node in tree.findall(".//string[@name='campus_origin']"):
-              node.text = "https://thickearth.online"
-          tree.write(p, encoding="utf-8", xml_declaration=True)
-          PY
-
-          cp -r web/* "$WORK/assets/"
-          cp mobile/android/android-files.js "$WORK/assets/"
-          python3 - << 'PY'
-          import os
-          idx = os.environ["RUNNER_TEMP"] + "/apk-build/assets/index.html"
-          s = open(idx, encoding="utf-8").read()
-          s = s.replace("</head>", '<script type="module" src="/android-files.js"></script></head>', 1)
-          open(idx, "w", encoding="utf-8").write(s)
-          PY
-
-          "$BT/aapt" package -f -M mobile/android/AndroidManifest.xml \
-            -S "$WORK/res" -A "$WORK/assets" -I "$ANDROID_JAR" -F "$WORK/unsigned.apk"
-          jar uf "$WORK/unsigned.apk" -C "$WORK/dex" classes.dex
-          "$BT/zipalign" -f 4 "$WORK/unsigned.apk" "$WORK/aligned.apk"
-
-      - name: Check signing configuration
-        id: signing
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "configured=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::APK compiled. Configure ANDROID_KEYSTORE_BASE64 to enable signed releases."
-          fi
-
-      - name: Upload unsigned APK
-        if: steps.signing.outputs.configured == 'false'
-        uses: actions/upload-artifact@v4
+      - name: Test and build the Kotlin Android app
+        run: bash mobile/android/gradlew -p mobile/android :app:testDebugUnitTest :app:assembleDebug
+      - uses: actions/upload-artifact@v4
         with:
-          name: CampusCats-Android-Unsigned
-          path: ${{ runner.temp }}/apk-build/aligned.apk
+          name: CampusCats-Native-Debug
+          path: mobile/android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
 
-      - name: Require the published APK when signing is unavailable
-        if: steps.signing.outputs.configured == 'false' && github.ref == 'refs/heads/main'
+  device-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Grant the hosted emulator access to KVM
         run: |
-          BT=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
-          python3 mobile/android/release.py --build-tools "$BT" --require-current
+          sudo usermod -aG kvm "$USER"
+          sudo setfacl -m "u:$USER:rw" /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          script: bash mobile/android/gradlew -p mobile/android :app:connectedDebugAndroidTest
 
-      - name: Sign and verify release APK
-        if: steps.signing.outputs.configured == 'true'
+  sign:
+    if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'signed' || inputs.mode == 'publish')
+    needs: [build, device-tests]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require the main branch for publication
+        if: inputs.mode == 'publish' && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Publish an official update from the main branch."
+          exit 1
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build and verify the signed Kotlin APK
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          CAMPUS_ANDROID_AMAP_KEY: ${{ secrets.CAMPUS_ANDROID_AMAP_KEY }}
         run: |
           set -euo pipefail
-          BT=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
-          WORK="$RUNNER_TEMP/apk-build"
-          KEY="$WORK/campuscats-signing.jks"
-          KS_ALIAS="${ANDROID_KEY_ALIAS:-pilot}"
-          KS_PASS="${ANDROID_KEYSTORE_PASSWORD:-android}"
-          KEY_PASS="${ANDROID_KEY_PASSWORD:-$KS_PASS}"
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::error::Configure ANDROID_KEYSTORE_BASE64 with the existing CampusCats release key."
+            exit 1
+          fi
+          KEY="$RUNNER_TEMP/campuscats-release.jks"
+          BT=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
           umask 077
           trap 'rm -f -- "$KEY"' EXIT
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEY"
-
-          mkdir -p dist
-          "$BT/apksigner" sign --v4-signing-enabled false --ks "$KEY" \
-            --ks-key-alias "$KS_ALIAS" --ks-pass "pass:$KS_PASS" --key-pass "pass:$KEY_PASS" \
-            --out dist/CampusCats-Android.apk "$WORK/aligned.apk"
-          "$BT/apksigner" verify --verbose dist/CampusCats-Android.apk
-          signer_digest() {
-            "$BT/apksigner" verify --print-certs "$1" |
-              awk '/Signer.*certificate SHA-256 digest:/ {print tolower($NF)}' | sort -u
-          }
-          release_signer=$(cat server/android-release-signer.txt)
-          previous_signer=$(signer_digest downloads/CampusCats-Android.apk)
-          candidate_signer=$(signer_digest dist/CampusCats-Android.apk)
-          if [[ ! "$release_signer" =~ ^[0-9a-f]{64}$ ]] ||
-            [ "$previous_signer" != "$release_signer" ] || [ "$candidate_signer" != "$release_signer" ]; then
-            echo "::error::APK signing certificate differs from the published release."
-            exit 1
-          fi
-
-      - name: Upload APK artifact
-        if: steps.signing.outputs.configured == 'true'
-        uses: actions/upload-artifact@v4
+          export CAMPUS_ANDROID_KEYSTORE="$KEY"
+          export CAMPUS_ANDROID_KEY_ALIAS="${ANDROID_KEY_ALIAS:-pilot}"
+          export CAMPUS_ANDROID_STORE_PASSWORD="${ANDROID_KEYSTORE_PASSWORD:-android}"
+          export CAMPUS_ANDROID_KEY_PASSWORD="${ANDROID_KEY_PASSWORD:-$CAMPUS_ANDROID_STORE_PASSWORD}"
+          bash mobile/android/gradlew -p mobile/android :app:assembleRelease
+          python3 mobile/android/release.py --build-tools "$BT" --verify-candidate mobile/android/app/build/outputs/apk/release/app-release.apk
+          cp mobile/android/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/CampusCats-Android.apk"
+      - uses: actions/upload-artifact@v4
         with:
-          name: CampusCats-Android-APK
-          path: dist/CampusCats-Android.apk
+          name: CampusCats-Native-Signed
+          path: ${{ runner.temp }}/CampusCats-Android.apk
+          if-no-files-found: error
 
-      - name: Sync built APK to downloads/CampusCats-Android.apk
-        if: github.ref == 'refs/heads/main' && steps.signing.outputs.configured == 'true'
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'publish' && github.ref == 'refs/heads/main'
+    needs: sign
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: CampusCats-Native-Signed
+          path: ${{ runner.temp }}/android-publication
+      - name: Publish the APK and its update metadata on main
         run: |
           set -euo pipefail
-          BT=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
-          python3 mobile/android/release.py --build-tools "$BT" --publish dist/CampusCats-Android.apk
-          if git diff --quiet -- downloads/CampusCats-Android.apk downloads/android-release.json; then
-            echo "Android version already published, skipping commit."
-            exit 0
-          fi
+          BT=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
+          python3 mobile/android/release.py --build-tools "$BT" --publish "$RUNNER_TEMP/android-publication/CampusCats-Android.apk"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add downloads/CampusCats-Android.apk downloads/android-release.json
-          git commit -m "自动更新最新安卓安装包 CampusCats-Android.apk [skip ci]"
+          if git diff --cached --quiet; then
+            echo "APK and update metadata are already published."
+            exit 0
+          fi
+          git commit -m "发布琴园有猫原生安卓安装包"
           git push origin HEAD:main

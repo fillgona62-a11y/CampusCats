@@ -66,7 +66,7 @@ func isolatedDatabase(t *testing.T) *pgxpool.Pool {
 func TestGoBusinessCompatibility(t *testing.T) {
 	db := isolatedDatabase(t)
 	ctx := context.Background()
-	s := &server{db: db, compat: http.HandlerFunc(unavailable), mediaDir: t.TempDir()}
+	s := &server{db: db, mediaDir: t.TempDir()}
 	mux := s.routes()
 
 	call := func(method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
@@ -224,13 +224,13 @@ func TestGoBusinessCompatibility(t *testing.T) {
 	check(call("GET", "/api/community", "", member), 401)
 }
 
-func TestCompatibilityUpstreamStaysLocal(t *testing.T) {
-	if _, err := makeCompat("http://example.org:8765", func(*http.Request) string { return "127.0.0.1" }); err == nil {
-		t.Fatal("accepted nonlocal compatibility origin")
+func TestPrivateVisionStaysLocal(t *testing.T) {
+	t.Setenv("CAMPUS_VISION_URL", "http://example.org:8765")
+	t.Setenv("CAMPUS_VISION_KEY", strings.Repeat("t", 32))
+	if visionConfig().origin != "" {
+		t.Fatal("accepted nonlocal worker origin")
 	}
-	s := &server{compat: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		t.Error("internal request reached the compatibility API")
-	})}
+	s := &server{}
 	rr := httptest.NewRecorder()
 	s.routes().ServeHTTP(rr, httptest.NewRequest("GET", "/internal/v1/prepare-upload", nil))
 	if rr.Code != 404 {

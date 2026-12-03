@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -31,6 +33,7 @@ func (s *server) me(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	pending := false
 	for _, row := range sightings {
 		var analysis struct {
 			Warnings         json.RawMessage
@@ -42,12 +45,7 @@ func (s *server) me(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		if analysis.Usable && row["status"] == "pending" {
-			// Pending records with feature vectors use Python's candidate ranking during staged rollout.
-			if err := tx.Rollback(ctx); err != nil {
-				return err
-			}
-			s.compat.ServeHTTP(w, r)
-			return nil
+			pending = true
 		}
 		delete(row, "analysis")
 		row["box"] = json.RawMessage(row["box"].(string))
@@ -78,6 +76,19 @@ func (s *server) me(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
+	}
+	if pending {
+		rankingDeadline, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		endpoint := visionConfig()
+		var rankings map[string]json.RawMessage
+		if endpoint.call(r.WithContext(rankingDeadline), "me-candidates", map[string]int64{"_user_id": u.ID}, &rankings) == nil {
+			for _, row := range sightings {
+				if choices := rankings[strconv.FormatInt(row["id"].(int64), 10)]; row["status"] == "pending" && choices != nil {
+					row["candidates"] = choices
+				}
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"user": u, "sightings": sightings, "reunions": reunion,
 		"badges": badges, "community_inbox": inbox, "community_notifications": notifications})

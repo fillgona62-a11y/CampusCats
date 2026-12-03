@@ -31,18 +31,15 @@ type visionEndpoint struct {
 	key    string
 }
 
-func visionConfig() (visionEndpoint, bool) {
+func visionConfig() visionEndpoint {
 	origin, key := os.Getenv("CAMPUS_VISION_URL"), os.Getenv("CAMPUS_VISION_KEY")
-	if origin == "" && key == "" {
-		return visionEndpoint{}, false
-	}
 	u, err := url.Parse(origin)
-	if err != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" ||
+	if err != nil || u.Scheme != "http" || u.User != nil || u.Port() == "" || u.RawQuery != "" ||
 		u.Fragment != "" || (u.Path != "" && u.Path != "/") || len(key) < 32 ||
 		(u.Hostname() != "127.0.0.1" && u.Hostname() != "::1") {
-		return visionEndpoint{}, true
+		return visionEndpoint{}
 	}
-	return visionEndpoint{origin: strings.TrimRight(origin, "/"), key: key}, true
+	return visionEndpoint{origin: strings.TrimRight(origin, "/"), key: key}
 }
 
 func (endpoint visionEndpoint) call(r *http.Request, action string, body any, result any) error {
@@ -76,7 +73,7 @@ func (endpoint visionEndpoint) call(r *http.Request, action string, body any, re
 		if json.Unmarshal(encoded, &body) == nil && body.Error != "" &&
 			(response.StatusCode == 400 || response.StatusCode == 404 ||
 				response.StatusCode == 409 || response.StatusCode == 413 ||
-				response.StatusCode == 422) {
+				response.StatusCode == 422 || response.StatusCode == 503) {
 			return problem(response.StatusCode, body.Error)
 		}
 		return problem(503, "视觉服务暂不可用，请稍后再试。")
@@ -84,6 +81,16 @@ func (endpoint visionEndpoint) call(r *http.Request, action string, body any, re
 	if err := json.Unmarshal(encoded, result); err != nil {
 		return errors.New("invalid internal vision response")
 	}
+	return nil
+}
+
+func internalResult(w http.ResponseWriter, r *http.Request, action string, body any) error {
+	endpoint := visionConfig()
+	var response json.RawMessage
+	if err := endpoint.call(r, action, body, &response); err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, response)
 	return nil
 }
 
@@ -96,11 +103,6 @@ func (s *server) detect(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *server) imageOperation(w http.ResponseWriter, r *http.Request, action string) error {
-	endpoint, enabled := visionConfig()
-	if !enabled {
-		s.compat.ServeHTTP(w, r)
-		return nil
-	}
 	user, err := s.currentUser(r)
 	if err != nil {
 		return err
@@ -119,10 +121,5 @@ func (s *server) imageOperation(w http.ResponseWriter, r *http.Request, action s
 	if user != nil {
 		body["_user_id"], _ = json.Marshal(user.ID)
 	}
-	var response json.RawMessage
-	if err := endpoint.call(r, action, body, &response); err != nil {
-		return err
-	}
-	writeJSON(w, 200, response)
-	return nil
+	return internalResult(w, r, action, body)
 }

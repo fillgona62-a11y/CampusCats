@@ -5,8 +5,8 @@ plugins {
     id("org.jetbrains.kotlin.kapt") version "2.2.20"
 }
 
-val releaseCode = providers.gradleProperty("campusVersionCode").orElse("16")
-val releaseName = providers.gradleProperty("campusVersionName").orElse("0.7.0")
+val releaseCode = providers.gradleProperty("campusVersionCode")
+val releaseName = providers.gradleProperty("campusVersionName")
 val campusOrigin = providers.gradleProperty("campusOrigin").orElse("https://thickearth.online")
 val amapKey = providers.environmentVariable("CAMPUS_ANDROID_AMAP_KEY").orElse("")
 val releaseKeystorePath = providers.environmentVariable("CAMPUS_ANDROID_KEYSTORE").orNull

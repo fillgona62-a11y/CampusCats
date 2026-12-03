@@ -1,6 +1,7 @@
 [Unit]
 Description=Settle expired Campus Cats identity polls in PostgreSQL
-After=postgresql.service
+After=campuscats-db.service
+Requires=campuscats-db.service
 
 [Service]
 Type=oneshot

@@ -411,13 +411,6 @@ func (s *server) reviewQueue(w http.ResponseWriter, r *http.Request) error {
 		(SELECT 1 FROM community_topics t WHERE t.sighting_id=s.id AND t.state='poll'))`).Scan(&pending); err != nil {
 		return err
 	}
-	if pending {
-		if err := tx.Rollback(ctx); err != nil {
-			return err
-		}
-		s.compat.ServeHTTP(w, r)
-		return nil
-	}
 	aliases, err := queryMaps(ctx, tx, `SELECT a.id,a.name,c.name AS cat_name FROM aliases a JOIN cats c ON c.id=a.cat_id
 		WHERE a.status='pending' ORDER BY a.id`)
 	if err != nil {
@@ -434,6 +427,24 @@ func (s *server) reviewQueue(w http.ResponseWriter, r *http.Request) error {
 	if err := tx.Commit(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
 		return err
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"sightings": []any{}, "aliases": aliases, "catalog_revision": revision, "areas": areas})
+	sightings := json.RawMessage("[]")
+	if pending {
+		endpoint := visionConfig()
+		if err := endpoint.call(r, "review-queue", map[string]any{}, &sightings); err != nil {
+			return err
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sightings": sightings, "aliases": aliases, "catalog_revision": revision, "areas": areas})
 	return nil
+}
+
+func (s *server) reviewSimilar(w http.ResponseWriter, r *http.Request) error {
+	if _, err := s.requireReviewer(r); err != nil {
+		return err
+	}
+	id, err := pathID(r)
+	if err != nil {
+		return err
+	}
+	return internalResult(w, r, "review-similar", map[string]int64{"sighting_id": id})
 }

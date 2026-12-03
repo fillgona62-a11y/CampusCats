@@ -11,7 +11,6 @@ import (
 	"mime"
 	"net"
 	"net/http"
-	"net/http/httputil"
 	"net/netip"
 	"net/url"
 	"os"
@@ -29,10 +28,10 @@ import (
 
 type server struct {
 	db           *pgxpool.Pool
-	compat       http.Handler
 	secureCookie bool
 	accelMedia   bool
 	mediaDir     string
+	webDir       string
 	downloadsDir string
 	trusted      []netip.Prefix
 	apk          apkCache
@@ -215,39 +214,6 @@ func unavailable(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "此功能暂不可用，请稍后再试。"})
 }
 
-func makeCompat(rawURL string, clientIP func(*http.Request) string) (http.Handler, error) {
-	if rawURL == "" {
-		return http.HandlerFunc(unavailable), nil
-	}
-	upstream, err := url.Parse(rawURL)
-	if err != nil || upstream.Scheme != "http" || upstream.Port() == "" || upstream.User != nil ||
-		(upstream.Path != "" && upstream.Path != "/") || upstream.RawQuery != "" || upstream.Fragment != "" {
-		return nil, errors.New("CAMPUS_COMPAT_URL must be a loopback HTTP origin")
-	}
-	addr, err := netip.ParseAddr(upstream.Hostname())
-	if err != nil || !addr.IsLoopback() {
-		return nil, errors.New("CAMPUS_COMPAT_URL must use a loopback IP")
-	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
-	proxy := &httputil.ReverseProxy{
-		Transport: transport,
-		Rewrite: func(p *httputil.ProxyRequest) {
-			p.SetURL(upstream)
-			p.Out.Host = p.In.Host
-			p.Out.Header.Set("X-Real-IP", clientIP(p.In))
-			p.Out.Header.Set("X-Forwarded-For", clientIP(p.In))
-		},
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, _ error) { unavailable(w, r) },
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Del("Cache-Control")
-		w.Header().Del("X-Content-Type-Options")
-		w.Header().Del("Referrer-Policy")
-		proxy.ServeHTTP(w, r)
-	}), nil
-}
-
 func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handle(func(w http.ResponseWriter, r *http.Request) error {
@@ -292,7 +258,12 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /api/identify", handle(s.identify))
 	mux.HandleFunc("POST /api/detect", handle(s.detect))
 	mux.HandleFunc("POST /api/sightings", handle(s.upload))
+	mux.HandleFunc("GET /api/agent/settings", handle(s.agentSettings))
+	mux.HandleFunc("POST /api/agent/settings", handle(s.configureAgent))
+	mux.HandleFunc("GET /api/agent/status", handle(s.agentStatus))
+	mux.HandleFunc("POST /api/agent/chat", handle(s.agentChat))
 	mux.HandleFunc("GET /api/review", handle(s.reviewQueue))
+	mux.HandleFunc("GET /api/review/{id}/similar", handle(s.reviewSimilar))
 	mux.HandleFunc("POST /api/review/{id}", handle(s.mutate(reviewIdentity, true, true)))
 	mux.HandleFunc("POST /api/cats/{id}/breed", handle(s.mutate(reviewBreed, true, true)))
 	mux.HandleFunc("POST /api/cats/{id}/profile", handle(s.mutate(updateProfile, true, true)))
@@ -302,18 +273,9 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /api/aliases/{id}/review", handle(s.mutate(reviewAlias, true, true)))
 	mux.HandleFunc("POST /api/sightings/{id}/suggest", handle(s.mutate(suggestCat, false, true)))
 
-	// Staged rollout forwards a fixed list of unported v0.6.8 operations to the local compatibility API.
-	for _, path := range []string{
-		"GET /api/agent/settings", "POST /api/agent/settings", "GET /api/agent/status", "POST /api/agent/chat",
-		"GET /api/review/{id}/similar",
-	} {
-		mux.Handle(path, s.compat)
-	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, "/api/") && !strings.HasPrefix(r.URL.Path, "/media/") &&
-			r.URL.Path != "/internal" && !strings.HasPrefix(r.URL.Path, "/internal/") &&
-			(r.Method == http.MethodGet || r.Method == http.MethodHead) {
-			s.compat.ServeHTTP(w, r)
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			handle(s.static)(w, r)
 			return
 		}
 		status, message := http.StatusNotFound, "接口不存在。"
@@ -371,12 +333,9 @@ func run() error {
 		secureCookie: os.Getenv("CAMPUS_SECURE_COOKIE") == "1",
 		accelMedia:   os.Getenv("CAMPUS_ACCEL_MEDIA") == "1",
 		mediaDir:     envOr("CAMPUS_MEDIA_DIR", filepath.Join(data, "media")),
+		webDir:       envOr("CAMPUS_WEB_DIR", "web"),
 		downloadsDir: envOr("CAMPUS_DOWNLOADS_DIR", "downloads"),
 		trusted:      trustedProxies(),
-	}
-	s.compat, err = makeCompat(os.Getenv("CAMPUS_COMPAT_URL"), s.clientIP)
-	if err != nil {
-		return err
 	}
 	if len(os.Args) > 1 {
 		if len(os.Args) != 2 || os.Args[1] != "settle" {
