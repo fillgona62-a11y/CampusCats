@@ -19,9 +19,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Build a test APK, sign a candidate, or publish an official update
+        description: Build a test APK, prepare a release for local signing, sign a candidate, or publish an official update
         type: choice
-        options: [test, signed, publish]
+        options: [test, unsigned, signed, publish]
         default: test
       isolated_debug:
         description: Allow the debug APK to install alongside the existing debug app
@@ -57,6 +57,17 @@ jobs:
         with:
           name: CampusCats-Native-Debug
           path: mobile/android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+      - name: Build the release APK for local signing
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'unsigned'
+        env:
+          CAMPUS_ANDROID_AMAP_KEY: ${{ secrets.CAMPUS_ANDROID_AMAP_KEY }}
+        run: bash mobile/android/gradlew -p mobile/android :app:assembleRelease
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'unsigned'
+        with:
+          name: CampusCats-Native-Unsigned
+          path: mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
 
   device-tests:

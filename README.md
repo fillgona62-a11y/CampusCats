@@ -59,7 +59,7 @@ python -m pip install "opencv-python-headless>=4.11,<5"
 
 ## 自行构建与部署
 
-* **构建安卓安装包**使用 `mobile/android/` 下的 Gradle 工程，需 Android SDK 35 和 JDK 17。调试包可以与正式版并存。正式升级包沿用原签名和包名。[构建与签名](deploy/native-migration.md#构建安卓安装包)
+* **构建安卓安装包**使用 `mobile/android/` 下的 Gradle 工程，需 Android SDK 35 和 JDK 17。调试包可以与正式版并存。GitHub Actions 的 `unsigned` 模式生成待签名 APK，维护者可在本机使用原正式证书签名并核验升级版本。[构建与签名](deploy/native-migration.md#构建安卓安装包)
 
 * **构建 iOS 客户端**：工程源码位于 `mobile/ios/`，可在 `App.swift` 的 `schoolOrigin` 中预设学校 HTTPS 地址。
 
