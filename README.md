@@ -8,7 +8,7 @@
 
 ## 手机安装
 
-- **Android 8.0 及以上**可安装正式版 0.6.8。联网登录后可投稿，也可以先保存本机草稿。在「我的手记」可检查客户端更新。[官网下载正式 APK](https://thickearth.online/downloads/CampusCats-Android.apk) · [GitHub 下载正式 APK](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-Android.apk) · [正式版本信息](downloads/android-release.json)
+- **Android 8.0 及以上**可安装正式版 0.7.1。已安装正式版的用户可在「我的」检查更新。联网登录后可投稿，也可以先保存本机草稿。[官网下载正式 APK](https://thickearth.online/downloads/CampusCats-Android.apk) · [GitHub 下载正式 APK](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-Android.apk) · [正式版本信息](downloads/android-release.json)
 - **原生 Android 调试版**可与正式版并存。登录 GitHub，打开对应分支最近一次成功的 Android APK 构建，在产物中下载 `CampusCats-Native-Debug`。[云端构建与调试包](https://github.com/fillgona62-a11y/CampusCats/actions/workflows/build-apk.yml)
 - **iPhone / iPad**可用 Safari 打开在线图鉴，点「分享」→「添加到主屏幕」，以后从桌面图标进入。[打开在线图鉴](https://thickearth.online/)
 - **iOS 开发者**可在 Mac 上解压工程，用 Xcode 打开 `CampusCats.xcodeproj`，在「Signing & Capabilities」选择开发团队后运行到真机。[下载 Xcode 工程 ZIP](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-iOS-Xcode.zip)
@@ -71,11 +71,12 @@ python -m pip install "opencv-python-headless>=4.11,<5"
 
 ## 版本记录
 
-### 0.7.1 原生安卓候选版
+### 0.7.1 原生安卓正式版
 
 - 底栏直达各自首页，切页时保留正在编辑的拍照表单。照片默认随页面滚动，进入「框选猫咪」后再分框。
 - 双猫结果按编号展示对应裁图、判断和花色。可展开其他候选，读完结果后直接核对提交。
 - 猫猫助手发送入口随输入框显示，支持键盘发送。新版服务可分别检查对话模型和视觉模型的连接状态。
+- 校园足迹提供目击列表。启用高德底图的构建需要配置 Android 高德 Key。
 
 ### 0.7.0 原生安卓调试版
 
