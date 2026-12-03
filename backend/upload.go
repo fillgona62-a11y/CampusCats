@@ -1,14 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"os"
@@ -73,25 +71,10 @@ type photoTarget struct {
 }
 
 func (s *server) upload(w http.ResponseWriter, r *http.Request) error {
-	endpoint, enabled := visionConfig()
-	if !enabled {
-		s.compat.ServeHTTP(w, r)
-		return nil
-	}
 	account, err := s.requireUser(r)
 	if err != nil {
 		return err
 	}
-	// The old client has a distinct recognition flow and request fingerprint.
-	original, err := io.ReadAll(http.MaxBytesReader(w, r.Body, photoRequestLimit))
-	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			return problem(413, "请求为空或超过大小限制。")
-		}
-		return problem(400, "请求内容无法解析。")
-	}
-	r.Body = io.NopCloser(bytes.NewReader(original))
 	var body map[string]json.RawMessage
 	if err := readJSON(w, r, photoRequestLimit, &body); err != nil {
 		return err
@@ -99,15 +82,15 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) error {
 	if body == nil {
 		return problem(400, "请求格式无效。")
 	}
-	if _, hasConsent := body["cloud_photo"]; !hasConsent {
-		r.Body = io.NopCloser(bytes.NewReader(original))
-		s.compat.ServeHTTP(w, r)
-		return nil
-	}
 	if err := s.limitPhoto(r, account, true); err != nil {
 		return err
 	}
 	body["_user_id"], _ = json.Marshal(account.ID)
+	// Older clients omit consent and use a distinct recognition flow and fingerprint.
+	if _, hasConsent := body["cloud_photo"]; !hasConsent {
+		return internalResult(w, r, "legacy-upload", body)
+	}
+	endpoint := visionConfig()
 	var prepared photoPreparation
 	if err := endpoint.call(r, "prepare", body, &prepared); err != nil {
 		return err

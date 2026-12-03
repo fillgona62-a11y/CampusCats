@@ -5,13 +5,12 @@ import json
 import re
 import subprocess
 from pathlib import Path
-from xml.etree import ElementTree
 
 
 ROOT = Path(__file__).resolve().parents[2]
 APK = ROOT / "downloads/CampusCats-Android.apk"
 METADATA = APK.with_name("android-release.json")
-ANDROID = "{http://schemas.android.com/apk/res/android}"
+VERSION_PROPERTIES = ROOT / "mobile/android/gradle.properties"
 
 
 def describe(apk, tools):
@@ -41,52 +40,47 @@ def describe(apk, tools):
     }
 
 
+def verify_source_version(candidate):
+    source = VERSION_PROPERTIES.read_text(encoding="utf-8")
+    code = re.search(r"^campusVersionCode=([1-9][0-9]*)$", source, re.M)
+    name = re.search(r"^campusVersionName=(\S+)$", source, re.M)
+    if code is None or name is None:
+        raise ValueError("Configure the native APK version in mobile/android/gradle.properties.")
+    if (candidate["version_code"], candidate["version_name"]) != (int(code[1]), name[1]):
+        raise ValueError("APK version does not match mobile/android/gradle.properties.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-tools", type=Path, required=True)
     operation = parser.add_mutually_exclusive_group()
     operation.add_argument("--publish", type=Path, help="Promote a new signed APK and write its metadata.")
     operation.add_argument("--verify-candidate", type=Path, help="Verify a signed upgrade APK without publishing.")
-    operation.add_argument("--require-current", action="store_true", help="Require the manifest version to be published.")
     operation.add_argument("--tag", help="Require the published APK version to match this release tag.")
     args = parser.parse_args()
     try:
         published = describe(APK, args.build_tools)
-        if METADATA.is_file() and json.loads(METADATA.read_text(encoding="utf-8")) != published:
+        if json.loads(METADATA.read_text(encoding="utf-8")) != published:
             raise ValueError("Published APK and update metadata do not match.")
-        if args.verify_candidate is not None:
-            candidate = describe(args.verify_candidate, args.build_tools)
-            if candidate["version_code"] <= published["version_code"]:
-                raise ValueError("The candidate versionCode must be greater than the published version.")
-            print(f"Verified candidate Android {candidate['version_name']} ({candidate['version_code']}).")
-            return
-        if args.publish is None:
-            if not METADATA.is_file():
-                raise ValueError("Published update metadata is missing.")
-            if args.require_current:
-                manifest = ElementTree.parse(ROOT / "mobile/android/AndroidManifest.xml").getroot()
-                if (published["version_code"], published["version_name"]) != (
-                        int(manifest.attrib[ANDROID + "versionCode"]), manifest.attrib[ANDROID + "versionName"]):
-                    raise ValueError("The manifest version needs a published APK or the configured release signing key.")
+        candidate_path = args.verify_candidate or args.publish
+        if candidate_path is None:
             if args.tag is not None and args.tag != "v" + published["version_name"]:
                 raise ValueError("Git tag does not match the published Android APK version.")
             print(f"Verified Android {published['version_name']} ({published['version_code']}).")
             return
-        candidate = describe(args.publish, args.build_tools)
-        manifest = ElementTree.parse(ROOT / "mobile/android/AndroidManifest.xml").getroot()
-        if (candidate["version_code"], candidate["version_name"]) != (
-                int(manifest.attrib[ANDROID + "versionCode"]), manifest.attrib[ANDROID + "versionName"]):
-            raise ValueError("APK version does not match AndroidManifest.xml.")
-        if candidate["version_code"] == published["version_code"]:
-            if candidate["version_name"] != published["version_name"]:
-                raise ValueError("Increment versionCode when changing versionName.")
-            print("Android version already published. Increment versionCode for the next release.")
+        candidate = describe(candidate_path, args.build_tools)
+        verify_source_version(candidate)
+        if candidate == published and args.publish is not None:
+            print("APK and update metadata are already published.")
             return
-        if candidate["version_code"] < published["version_code"]:
-            raise ValueError("APK versionCode cannot decrease.")
+        if candidate["version_code"] <= published["version_code"]:
+            raise ValueError("The candidate versionCode must be greater than the published version.")
+        if args.verify_candidate is not None:
+            print(f"Verified candidate Android {candidate['version_name']} ({candidate['version_code']}).")
+            return
         apk_temp = APK.with_suffix(".tmp")
         metadata_temp = METADATA.with_suffix(".tmp")
-        apk_temp.write_bytes(args.publish.read_bytes())
+        apk_temp.write_bytes(candidate_path.read_bytes())
         metadata_temp.write_text(json.dumps(candidate, indent=2) + "\n", encoding="utf-8")
         apk_temp.replace(APK)
         metadata_temp.replace(METADATA)

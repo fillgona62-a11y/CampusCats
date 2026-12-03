@@ -14,8 +14,9 @@ import psycopg
 from cryptography.fernet import Fernet, InvalidToken
 from psycopg import sql
 
+from accounts import ensure_admin
 from catalog import migrate
-from database import WRITE_LOCK
+from database import WRITE_LOCK, PostgresConnection
 
 
 HERE = Path(__file__).resolve().parent
@@ -164,7 +165,11 @@ def main():
     parser.add_argument("--media-dir", type=Path, help="Directory containing content-addressed media")
     parser.add_argument("--agent-key-file", type=Path, help="Original Fernet key for saved provider settings")
     parser.add_argument("--apply", action="store_true", help="Commit the import into the PostgreSQL database")
+    parser.add_argument("--bootstrap-admin", action="store_true",
+                        help="Provision the configured CAMPUS_ADMIN account during --init")
     args = parser.parse_args()
+    if args.bootstrap_admin and not args.init:
+        parser.error("--bootstrap-admin requires --init")
 
     dsn = os.getenv("CAMPUS_DATABASE_URL")
     if not dsn:
@@ -172,7 +177,13 @@ def main():
     try:
         if args.init:
             with psycopg.connect(dsn, connect_timeout=5) as db:
+                db.execute("SET LOCAL lock_timeout='10s'")
+                db.execute("SELECT pg_advisory_xact_lock(%s)", (WRITE_LOCK,))
                 initialize(db)
+            if args.bootstrap_admin:
+                with closing(PostgresConnection(dsn)) as db, db:
+                    db.execute("BEGIN IMMEDIATE")
+                    ensure_admin(db)
             print("PostgreSQL schema initialized")
         else:
             result = migrate_sqlite(

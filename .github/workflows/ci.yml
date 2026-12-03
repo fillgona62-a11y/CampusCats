@@ -82,4 +82,5 @@ jobs:
         run: |
           python -m pip install -r server/requirements.txt
           python -B -m unittest discover -s server -p test_postgres.py -v
+          python -B -m unittest discover -s server -p test_backup_postgres.py -v
           python -B backend/test_integration.py "$RUNNER_TEMP/campuscats"

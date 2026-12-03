@@ -1,6 +1,7 @@
 [Unit]
 Description=CampusCats Go API
-After=network-online.target postgresql.service campuscats-python.service
+After=network-online.target campuscats-db.service campuscats-python.service
+Requires=campuscats-db.service
 Wants=network-online.target campuscats-python.service
 RequiresMountsFor=/srv/campuscats-media
 

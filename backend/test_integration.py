@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "server"))
 from PIL import Image
 import catalog
+import providers
 from app import LocalServer
 from vision_service import create_gateway_app
 
@@ -70,12 +71,45 @@ def simulated_evidence(_db, _media_dir, _uid, _photo, boxes, area, _targets, con
               "record_status": {"status": "ambiguous"}} for _ in boxes], None)
 
 
+def exercise_agent(go, python, path, member, reviewer, reviewer_id):
+    assert request(go, "/api/agent/settings")[0] == 401
+    with closing(catalog.connect(path)) as db, db:
+        db.execute("UPDATE users SET role='reviewer' WHERE id=?", (reviewer_id,))
+    payload = {"scope": "shared", "action": "save", "base_url": "https://example.org/v1/chat/completions/",
+               "chat_model": "campus-fixture", "vision_model": "vision-fixture",
+               "api_key": "fixture-only-key", "protocol": "chat"}
+    assert request(go, "/api/agent/settings", payload, member)[0] == 403
+    assert request(go, "/api/agent/settings", payload, reviewer)[:2] == (200, {"ok": True})
+    status, settings, _ = request(go, "/api/agent/settings", cookie=reviewer)
+    assert status == 200 and settings == {"personal": None, "shared": {
+        "base_url": "https://example.org/v1", "chat_model": "campus-fixture",
+        "vision_model": "vision-fixture", "protocol": "chat",
+    }}, settings
+    assert request(go, "/api/agent/settings", cookie=member)[1] == {"personal": None}
+    with closing(catalog.connect(path)) as db, db:
+        provider = providers.effective(db, None, path.parent)
+        assert provider["api_key"] == "fixture-only-key"
+    assert request(go, "/api/agent/settings", dict(payload, api_key="", chat_model="reused-key"), reviewer)[0] == 200
+    result = request(go, "/api/agent/settings", dict(payload, action="test", api_key=""), reviewer)
+    assert result[:2] == (200, {"ok": True, "model": "campus-fixture",
+                              "vision_model": "vision-fixture", "vision_tested": True}), result[:2]
+    assert request(go, "/api/agent/status", cookie=member)[1]["chat_model"] == "reused-key"
+    personal = dict(payload, scope="personal", chat_model="personal-fixture")
+    assert request(python, "/api/agent/settings", personal, member)[0] == 200
+    assert request(go, "/api/agent/status", cookie=member)[1]["chat_model"] == "personal-fixture"
+    assert request(go, "/api/agent/chat", {"message": "介绍图鉴"}, member)[0] == 200
+    assert request(go, "/api/agent/settings", {"scope": "personal", "action": "remove"}, member)[0] == 200
+    assert request(go, "/api/agent/status", cookie=member)[1]["chat_model"] == "reused-key"
+
+
 def exercise(go, python, path):
     assert request(go, "/api/session")[1] == {"user": None}
     cookie, uid = account(python, "first")
     assert request(go, "/api/session", cookie=cookie)[1]["user"]["id"] == uid
     second, uid2 = account(go, "second")
     assert request(python, "/api/session", cookie=second)[1]["user"]["id"] == uid2
+    assert request(go, "/")[0] == 200
+    assert request(go, "/sw.js")[0] == 200
 
     body = {"request_id": "retry-identical", "photo": photo("orange"), "area": "自动新猫",
             "boxes": [[0, 0, 1, 1]], "note": "跨语言投稿", "automatic": True, "cloud_photo": True}
@@ -116,6 +150,16 @@ def exercise(go, python, path):
         python_result = request(python, route, cookie=cookie)
         assert go_result[:2] == python_result[:2], (route, go_result[:2], python_result[:2])
     assert request(go, "/internal/v1/receipt", {"_user_id": uid, "frame_id": 1})[0] == 404
+    exercise_agent(go, python, path, cookie, second, uid2)
+    legacy = dict(body, request_id="legacy-without-consent", photo=photo("purple"))
+    del legacy["cloud_photo"]
+    status, result, _ = request(go, "/api/sightings", legacy, cookie)
+    assert status == 200 and result["sightings"][0]["status"] == "pending" and "community" not in result, (status, result)
+    pending_id = result["sightings"][0]["id"]
+    assert request(go, f"/api/review/{pending_id}/similar", cookie=second)[0] == 200
+    assert request(go, f"/api/review/{pending_id}/similar", cookie=cookie)[0] == 403
+    assert request(go, "/api/review", cookie=second)[1]["sightings"][0]["id"] == pending_id
+    assert any(row["id"] == pending_id for row in request(go, "/api/me", cookie=cookie)[1]["sightings"])
     print("Go/Python sessions, upload retries, private images, decisions, poll ties and public read parity passed.")
     return cookie
 
@@ -135,7 +179,9 @@ def main():
             for table in ("users", "frames"):
                 if db.execute(f"SELECT EXISTS(SELECT 1 FROM {table})").fetchone()[0]:
                     parser.error("Use a disposable PostgreSQL database with no existing users or frames.")
-        with patch.object(catalog, "_recognize_upload", side_effect=simulated_evidence):
+        response = {"choices": [{"message": {"content": "OK"}}]}
+        with (patch.object(catalog, "_recognize_upload", side_effect=simulated_evidence),
+              patch.object(providers, "completion", return_value=response)):
             with make_server("127.0.0.1", 0, create_gateway_app(), LocalServer, QuietHandler) as service:
                 python = f"http://127.0.0.1:{service.server_port}"
                 thread = threading.Thread(target=service.serve_forever, daemon=True)
@@ -144,7 +190,8 @@ def main():
                     port.bind(("127.0.0.1", 0))
                     bind = f"127.0.0.1:{port.getsockname()[1]}"
                 go = "http://" + bind
-                env = dict(os.environ, CAMPUS_GO_BIND=bind, CAMPUS_COMPAT_URL=python, CAMPUS_VISION_URL=python)
+                env = dict(os.environ, CAMPUS_GO_BIND=bind, CAMPUS_VISION_URL=python,
+                           CAMPUS_WEB_DIR=str(ROOT / "web"), CAMPUS_DOWNLOADS_DIR=str(ROOT / "downloads"))
                 cmd = [str(args.go_binary.resolve())]
                 with subprocess.Popen(cmd, cwd=ROOT, env=env) as process:
                     try:
@@ -162,7 +209,7 @@ def main():
                         cookie = exercise(go, python, Path(temp) / "campus.sqlite3")
                         service.shutdown()
                         service.server_close()
-                        for route in ("/api/home", "/api/session", "/api/community"):
+                        for route in ("/", "/api/home", "/api/session", "/api/community", "/api/me", "/api/agent/settings"):
                             assert request(go, route, cookie=cookie)[0] == 200
                         status, _, _ = request(go, "/api/identify", {"photo": photo("orange")}, cookie)
                         assert status == 503, status

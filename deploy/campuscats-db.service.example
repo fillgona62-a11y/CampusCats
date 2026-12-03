@@ -1,0 +1,15 @@
+[Unit]
+Description=Initialize the CampusCats PostgreSQL schema
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=campuscats
+Group=campuscats
+WorkingDirectory=/srv/campuscats/current
+EnvironmentFile=/etc/campuscats.env
+ExecStart=/srv/campuscats/vision-venv/bin/python -B server/migrate_postgres.py --init --bootstrap-admin
+NoNewPrivileges=yes
+UMask=0027

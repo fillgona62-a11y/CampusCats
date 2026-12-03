@@ -1,0 +1,11 @@
+[Unit]
+Description=Settle CampusCats PostgreSQL polls every minute
+Conflicts=campuscats-community.timer
+
+[Timer]
+OnCalendar=minutely
+AccuracySec=5s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

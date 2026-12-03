@@ -4,11 +4,11 @@
 
 [打开校园猫图鉴](https://thickearth.online/) · [手机安装](#手机安装) · [本地启动](#本地启动)
 
-开发者可通过 [原生安卓与 PostgreSQL 迁移指南](deploy/native-migration.md) 构建候选版，或在独立数据库中验证 Go 服务和旧版客户端的兼容性。
+安卓源码使用 Kotlin、Jetpack Compose 和 CameraX，本机草稿由 Room 管理。共享账号、图鉴、投稿和投票通过 Go API 写入 PostgreSQL，Python 提供视觉识别和猫猫助手的模型能力。网页可通过同一 API 使用图鉴。[试点部署](deploy/README.md) · [旧数据和安卓升级迁移](deploy/native-migration.md)
 
 ## 手机安装
 
-- **Android 8.0 及以上**可下载并安装 APK。安装后默认连接校园图鉴。联网登录后可投稿，也可以先保存本机草稿。在「我的手记」可检查客户端更新。[官网下载 APK](https://thickearth.online/downloads/CampusCats-Android.apk) · [GitHub 下载 APK](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-Android.apk)
+- **Android 8.0 及以上**可安装正式 APK。当前下载版本见版本元数据，原生调试包可在 Android APK 工作流产物中获取。联网登录后可投稿，也可以先保存本机草稿。在「我的手记」可检查客户端更新。[官网下载 APK](https://thickearth.online/downloads/CampusCats-Android.apk) · [GitHub 下载 APK](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-Android.apk) · [版本元数据](downloads/android-release.json)
 - **iPhone / iPad**可用 Safari 打开在线图鉴，点「分享」→「添加到主屏幕」，以后从桌面图标进入。[打开在线图鉴](https://thickearth.online/)
 - **iOS 开发者**可在 Mac 上解压工程，用 Xcode 打开 `CampusCats.xcodeproj`，在「Signing & Capabilities」选择开发团队后运行到真机。[下载 Xcode 工程 ZIP](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-iOS-Xcode.zip)
 
@@ -20,18 +20,17 @@
 
 日记页可查看档案，登录后也可以收藏猫咪，或点「我也遇见它了」补一条记录。拍照入口固定在移动端底部。支持相关特性的浏览器会呈现照片转场和玻璃操作栏的滚动反光。系统开启「减少动态效果」时会简化动画。
 
-Android `0.6.6` 内置校园猫日记。首页、图鉴、拍照和个人入口固定在底部，详情页可直接回到首页。拍照识别会汇总本地和云端判断后显示结果。在线图鉴以校园服务器的部署版本为准。
-
 ## 本地启动
 
-需要 Python 3.10 或更新版本，以及 SQLite 3.35 或更新版本。在项目根目录创建并激活虚拟环境，再运行以下命令安装依赖并启动服务。
+准备 Go 1.26、Python 3.10 或更新版本，以及一个独立的 PostgreSQL 15 或更新版本开发库。在项目根目录创建 Python 虚拟环境并安装依赖。Windows 可以在 PowerShell 中启动以下命令，Linux 可按部署指南启动。
 
-```bash
+```powershell
 python -m pip install -r server/requirements.txt
-python server/app.py --port 8765
+$env:CAMPUS_DATABASE_URL = 'postgresql://localhost/campuscats_dev'
+.\start.cmd
 ```
 
-初次启动时，主页已建档数量为 0，照片和账号数据保存在 `instance/`。Windows 上也可以在安装好依赖后直接双击 `start.cmd`。[打开本机图鉴](http://127.0.0.1:8765)
+根据本机 PostgreSQL 的角色和认证方式修改示例地址。启动器会初始化开发库，启动 Go 和本地 Python 视觉服务。空库的主页已建档数量为 0，照片写入 `instance/postgres-dev/media/`。[打开本机图鉴](http://127.0.0.1:8766)
 
 ## 从第一张照片开始
 
@@ -41,11 +40,7 @@ python server/app.py --port 8765
 
 3. 在「我的手记」查看目击状态。身份确认后，记录会进入猫咪日记。选择论坛辨认后，进入投票的裁图可供已登录用户查看和辨认。
 
-维护者可以在「维护」工作台核对身份，在档案页处理重复建档。为已注册账号开通权限时，在项目根目录执行以下命令，将邮箱替换为目标账号。刷新页面后即可看到「维护」入口。
-
-```bash
-python server/app.py --promote reviewer@example.edu
-```
+维护者可以在「档案维护」核对身份和处理重复档案。账号权限的配置见试点部署指南。[管理维护者](deploy/README.md#维护者与备份)
 
 ## 识别与自动归档
 
@@ -61,7 +56,7 @@ python -m pip install "opencv-python-headless>=4.11,<5"
 
 ## 自行构建与部署
 
-* **构建安卓安装包**：使用 `mobile/android/build-debug.ps1` 构建（需 Android SDK Platform 35+ 与 JDK）。默认使用本机 `%LOCALAPPDATA%\CampusCats\signing\campuscats-signing.jks` 持久化签名密钥以保证后续覆盖升级保留本机草稿；可通过 `-SchoolOrigin https://your-campus.example` 指定预设的学校 HTTPS 站点地址。
+* **构建安卓安装包**使用 `mobile/android/` 下的 Gradle 工程，需 Android SDK 35 和 JDK 17。调试包可以与正式版并存。正式升级包沿用原签名和包名。[构建与签名](deploy/native-migration.md#构建安卓安装包)
 
 * **构建 iOS 客户端**：工程源码位于 `mobile/ios/`，可在 `App.swift` 的 `schoolOrigin` 中预设学校 HTTPS 地址。
 
