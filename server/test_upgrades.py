@@ -13,6 +13,7 @@ from unittest import mock
 
 from PIL import Image, ImageDraw
 
+import diagnostics
 from app import App
 from catalog import connect
 
@@ -377,6 +378,53 @@ class UpgradeFeatureTests(unittest.TestCase):
         self.assertEqual(captured[0]["model"], "o3-mini")
         self.assertEqual(captured[1]["model"], "qwen-vl-plus")
         self.assertNotIn("temperature", captured[1])
+
+    def test_provider_test_targets_are_independent_and_logs_are_redacted(self):
+        config = {
+            "scope": "personal",
+            "action": "test",
+            "base_url": "https://api.example.com/v1",
+            "chat_model": "chat-test-model",
+            "vision_model": "vision-test-model",
+            "protocol": "tools",
+            "api_key": "sk-test-secret",
+        }
+
+        def fake_completion(cfg, payload):
+            if payload["model"] == config["chat_model"]:
+                raise ValueError("服务商返回 HTTP 401，请检查密钥、接口地址和模型名。")
+            self.assertEqual(payload["model"], config["vision_model"])
+            self.assertEqual(payload["messages"][0]["content"][1]["type"], "image_url")
+            self.assertNotIn("tools", payload)
+            return {"choices": [{"message": {"content": "OK"}}]}
+
+        with mock.patch("providers.completion", side_effect=fake_completion) as completion:
+            with self.assertLogs("gunicorn.error.campuscats", level="INFO") as logs:
+                self.call("/api/agent/settings", dict(config, test_target="chat"), self.member, expected=422)
+                vision, _ = self.call("/api/agent/settings", dict(config, test_target="vision"), self.member)
+        self.assertTrue(vision["vision_tested"])
+        self.assertFalse(vision["chat_tested"])
+        self.assertEqual(completion.call_count, 2)
+        output = "\n".join(logs.output)
+        self.assertIn("stage=agent_probe_chat outcome=http_401 scope=personal model=chat-test-model", output)
+        self.assertIn("stage=agent_probe_vision outcome=ok scope=personal model=vision-test-model", output)
+        self.assertNotIn(config["api_key"], output)
+        self.assertNotIn(config["base_url"], output)
+        self.assertNotIn("data:image", output)
+
+    def test_go_vision_request_id_and_invalid_header(self):
+        forwarded = "e268346e089eaf9b89d9381af90e79df"
+        invalid = "attacker-controlled value"
+        for header in (forwarded, invalid):
+            token = diagnostics.begin(header)
+            try:
+                actual = diagnostics.request_id.get()
+                if header == forwarded:
+                    self.assertEqual(actual, forwarded)
+                else:
+                    self.assertRegex(actual, r"^[0-9a-f]{32}$")
+            finally:
+                diagnostics.request_id.reset(token)
 
 
 if __name__ == "__main__":

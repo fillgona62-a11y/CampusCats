@@ -13,6 +13,7 @@ from pathlib import Path
 import ai_vision
 import clip_classifier
 import detector
+import diagnostics
 import face_match
 import identity
 from database import PostgresConnection, campus_day_expression, open_database as connect, reference_revision
@@ -432,6 +433,7 @@ def _recognize_identity(crop, analysis, gate, cats, refs, area, media_dir, deadl
     timeout = min(30, deadline - time.monotonic() - 1)
     comparison = None
     cloud_profile = None
+    started = time.monotonic()
     if cloud_ready and timeout >= 1:
         if pictured:
             comparison = ai_vision.compare_candidates_vlm(
@@ -443,6 +445,10 @@ def _recognize_identity(crop, analysis, gate, cats, refs, area, media_dir, deadl
     judgment = comparison or cloud_profile
     if not judgment or judgment.get("source") != "vlm" or type(judgment.get("is_cat")) is not bool:
         comparison = cloud_profile = judgment = None
+    if cloud_ready:
+        outcome = "ok" if judgment else "deadline" if timeout < 1 else "unavailable"
+        provider = ai_vision.llm_config()
+        diagnostics.event("vision_cloud_identity", outcome, started, config=provider, model=provider.get("vision_model"))
     cloud_cat = judgment["is_cat"] if judgment else None
     local_cat = gate["is_cat"] if gate["checked"] else None
     estimate = identity.estimate(
@@ -457,8 +463,10 @@ def _recognize_identity(crop, analysis, gate, cats, refs, area, media_dir, deadl
 def _identify_combined(db, image, boxes, mode, area, media_dir, deadline):
     import community
 
+    started = time.monotonic()
     scan = detector.inspect_image_subjects(image)
     local_evaluated = scan.get("evaluated") or scan.get("clip_species") is not None
+    diagnostics.event("vision_local_scene", "ok" if local_evaluated else "unavailable", started)
     detected_boxes = None
     if mode == "auto":
         detected_boxes = [item["box"] for item in scan["cats"][:8]]
@@ -484,13 +492,17 @@ def _identify_combined(db, image, boxes, mode, area, media_dir, deadline):
     config = community.calibration()
 
     def identify_one(box):
+        started = time.monotonic()
         gate = detector.verify_box_is_cat(image, box, frame_info=scan, require_evidence=True)
         if not (gate["checked"] or local_evaluated):
+            diagnostics.event("vision_local_crop", "unavailable", started)
             raise Problem(_COMBINED_UNAVAILABLE, 503)
         local_cat = gate["is_cat"] if gate["checked"] else None
         crop = image.crop(pixel_box(image, box)).convert("RGB")
         analysis = analyze_crop(image, box) if local_cat is True else None
         usable = bool(analysis and analysis["usable"])
+        diagnostics.event("vision_local_crop", "ok" if usable else "insufficient_evidence", started,
+                          model=MODEL_VERSION if analysis else None)
         estimate, pictured, cloud_cat, appearance = _recognize_identity(
             crop, analysis, gate, cats, refs, area, media_dir, deadline, cloud_ready=True, config=config
         )
@@ -521,6 +533,7 @@ def _identify_combined(db, image, boxes, mode, area, media_dir, deadline):
             result["candidates"] = [
                 {key: item[key] for key in ("id", "name", "coat", "photo_url", "thumbnail_url", "reference_id")
                  if key in item}
+                | {key: cats.get(item["id"], {}).get(key) for key in ("breed", "breed_status")}
                 for item in sorted(pictured, key=lambda item: (
                     str(item["id"]) != estimate["choice"],
                 ))
@@ -555,6 +568,7 @@ def identify(db, body, media_dir=None, *, reviewer_uid=None):
         if mode == "cloud_review":
             raise Problem("联合辨认支持自动或手动框选。")
         if not cloud_vlm_ready:
+            diagnostics.event("vision_cloud_identity", "not_configured", time.monotonic())
             raise Problem(_COMBINED_UNAVAILABLE, 503)
         before = _ref_cache_key(db)
         result = _identify_combined(db, image, boxes, mode, area, media_dir, deadline)
@@ -797,20 +811,29 @@ def serialize(db, rows, *, private=False):
 def _recognize_upload(db, media_dir, uid, photo, boxes, area, targets, cloud_allowed):
     import community
 
+    started = time.monotonic()
     before = _ref_cache_key(db)
     cloud_ready = cloud_allowed and ai_vision.has_cloud_vlm() and ai_vision.llm_config().get("scope") != "personal"
     if cloud_ready:
         cached = _cached_decision(_decision_cache_key(before, photo, boxes, area, uid))
         if cached is not None:
+            diagnostics.event("vision_lookup_cache", "hit", started)
             return cached, before
+    if not cloud_ready:
+        outcome = "not_configured" if cloud_allowed else "not_consented"
+        diagnostics.event("vision_cloud_identity", outcome, started)
     _, image = canonical_photo(photo)
     cats, refs, _ = _identify_references(db)
+    started = time.monotonic()
     scan = detector.inspect_image_subjects(image)
+    local_evaluated = scan.get("evaluated") or scan.get("clip_species") is not None
+    diagnostics.event("vision_local_scene", "ok" if local_evaluated else "unavailable", started)
     deadline = time.monotonic() + 45
     analyses = {tuple(box): analysis for box, _, _, analysis, _ in targets}
     config = community.calibration()
 
     def recognize(box):
+        started = time.monotonic()
         gate = detector.verify_box_is_cat(image, box, frame_info=scan, require_evidence=True)
         # Some detector configurations cannot inspect a crop, but a full-frame cat
         # detection that overlaps it is still positive local evidence.
@@ -818,6 +841,8 @@ def _recognize_upload(db, media_dir, uid, photo, boxes, area, targets, cloud_all
             gate = dict(gate, checked=True, is_cat=True)
         local_cat = gate["is_cat"] if gate["checked"] else None
         crop = image.crop(pixel_box(image, box)).convert("RGB")
+        diagnostics.event("vision_local_crop", "ok" if local_cat is True else "insufficient_evidence", started,
+                          model=MODEL_VERSION)
         estimate, _, cloud_cat, appearance = _recognize_identity(
             crop, analyses[tuple(box)], gate, cats, refs, area, media_dir, deadline, cloud_ready=cloud_ready, config=config
         )

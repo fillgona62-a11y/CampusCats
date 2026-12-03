@@ -2,9 +2,13 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -31,6 +35,22 @@ type visionEndpoint struct {
 	key    string
 }
 
+type visionTraceKey struct{}
+
+func newVisionID() string {
+	var id [16]byte
+	rand.Read(id[:])
+	return hex.EncodeToString(id[:])
+}
+
+func traceVision(next func(http.ResponseWriter, *http.Request) error) func(http.ResponseWriter, *http.Request) error {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		id := newVisionID()
+		w.Header().Set("X-Request-ID", id)
+		return next(w, r.WithContext(context.WithValue(r.Context(), visionTraceKey{}, id)))
+	}
+}
+
 func visionConfig() visionEndpoint {
 	origin, key := os.Getenv("CAMPUS_VISION_URL"), os.Getenv("CAMPUS_VISION_KEY")
 	u, err := url.Parse(origin)
@@ -43,6 +63,17 @@ func visionConfig() visionEndpoint {
 }
 
 func (endpoint visionEndpoint) call(r *http.Request, action string, body any, result any) error {
+	started := time.Now()
+	id, _ := r.Context().Value(visionTraceKey{}).(string)
+	if id == "" {
+		id = newVisionID()
+	}
+	status := 0
+	outcome := "unavailable"
+	defer func() {
+		log.Printf("vision request_id=%s action=%s status=%d outcome=%s elapsed_ms=%d",
+			id, action, status, outcome, time.Since(started).Milliseconds())
+	}()
 	if endpoint.origin == "" {
 		return problem(503, "视觉服务暂不可用，请稍后再试。")
 	}
@@ -58,17 +89,21 @@ func (endpoint visionEndpoint) call(r *http.Request, action string, body any, re
 	}
 	req.Header.Set("Authorization", "Bearer "+endpoint.key)
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Request-ID", id)
 	response, err := visionHTTP.Do(req)
 	if err != nil {
 		return problem(503, "视觉服务暂不可用，请稍后再试。")
 	}
 	defer response.Body.Close()
+	status = response.StatusCode
+	outcome = "invalid_response"
 	const maxReply = 32 * 1024 * 1024
 	encoded, err := io.ReadAll(io.LimitReader(response.Body, maxReply+1))
 	if err != nil || len(encoded) > maxReply {
 		return problem(502, "视觉服务返回无效，请稍后再试。")
 	}
 	if response.StatusCode != http.StatusOK {
+		outcome = "rejected"
 		var body struct{ Error string }
 		if json.Unmarshal(encoded, &body) == nil && body.Error != "" &&
 			(response.StatusCode == 400 || response.StatusCode == 404 ||
@@ -81,6 +116,7 @@ func (endpoint visionEndpoint) call(r *http.Request, action string, body any, re
 	if err := json.Unmarshal(encoded, result); err != nil {
 		return errors.New("invalid internal vision response")
 	}
+	outcome = "ok"
 	return nil
 }
 

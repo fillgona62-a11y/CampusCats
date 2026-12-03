@@ -14,11 +14,13 @@ import json
 import math
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 
 from PIL import Image
 import clip_classifier
+import diagnostics
 import providers
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
@@ -268,13 +270,17 @@ def classify_cat_crop(crop, *, allow_remote=False, timeout=None, precomputed_cli
     """Return structured breed/coat/feature analysis, giving Cloud VLM decisive priority."""
     cfg = llm_config()
     if allow_remote and cfg["enabled"] and cfg["vision_model"]:
+        started = time.monotonic()
         try:
             effective = dict(cfg, timeout=min(cfg["timeout"], timeout)) if timeout is not None else cfg
             result = _call_vlm(crop, effective, require_species=require_remote)
+            diagnostics.event("vision_cloud_classify", "ok" if result is not None else "invalid_response",
+                              started, config=cfg, model=cfg["vision_model"])
             if result is not None:
                 return result
-        except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
-            pass
+        except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
+            diagnostics.event("vision_cloud_classify", diagnostics.upstream_failure(error),
+                              started, config=cfg, model=cfg["vision_model"])
 
     if require_remote:
         return None
@@ -304,13 +310,19 @@ def review_scene(image, timeout):
         {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + _encode_jpeg_b64(image, 1024)}},
     ]}]}
     cfg = dict(cfg, timeout=min(cfg["timeout"], timeout))
+    started = time.monotonic()
     try:
         raw = providers.completion(cfg, payload) if cfg.get("scope") else _environment_completion(cfg, payload)
         text = raw["choices"][0]["message"]["content"]
         if isinstance(text, list):
             text = "".join(x.get("text", "") for x in text if isinstance(x, dict))
-        return _extract_json(text)
-    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+        scene = _extract_json(text)
+        diagnostics.event("vision_cloud_scene", "ok" if scene else "invalid_response",
+                          started, config=cfg, model=cfg["vision_model"])
+        return scene
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
+        diagnostics.event("vision_cloud_scene", diagnostics.upstream_failure(error),
+                          started, config=cfg, model=cfg["vision_model"])
         return None
 
 
@@ -397,6 +409,7 @@ def compare_candidates_vlm(query_crop, candidate_items, *, allow_remote=False, t
             }
         ],
     }
+    started = time.monotonic()
     try:
         if eff_cfg.get("scope"):
             raw = providers.completion(eff_cfg, payload)
@@ -407,6 +420,8 @@ def compare_candidates_vlm(query_crop, candidate_items, *, allow_remote=False, t
             content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
         parsed = _extract_json(content)
         if not parsed or (require_species and type(parsed.get("is_cat")) is not bool):
+            diagnostics.event("vision_cloud_compare", "invalid_response", started,
+                              config=eff_cfg, model=eff_cfg["vision_model"])
             return None
         if parsed.get("is_cat") is False:
             return {
@@ -482,5 +497,7 @@ def compare_candidates_vlm(query_crop, candidate_items, *, allow_remote=False, t
             "reason": str(parsed.get("reason", "")).strip()[:120],
             "ai_profile": embedded_profile,
         }
-    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
+        diagnostics.event("vision_cloud_compare", diagnostics.upstream_failure(error), started,
+                          config=eff_cfg, model=eff_cfg["vision_model"])
         return None

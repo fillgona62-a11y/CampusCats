@@ -11,6 +11,7 @@ Upgrades:
 import json
 import os
 import threading
+import time
 import urllib.error
 import urllib.request
 from collections import Counter
@@ -19,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 import ai_vision
 import clip_classifier
 import detector
+import diagnostics
 import encoder
 import surveys
 from catalog import SYLU_PRESET_AREAS, SIGHTING_QUERY, catalog, identify, iso, serialize, stats
@@ -494,6 +496,7 @@ def _structured_reply(db, message, context):
 
 
 def chat(db, body, media_dir=None):
+    started = time.monotonic()
     message = str(body.get("message") or "").strip()
     photo = body.get("photo")
     area = str(body.get("area") or "").strip()[:80]
@@ -520,8 +523,10 @@ def chat(db, body, media_dir=None):
     if context["require_combined"]:
         return _structured_reply(db, message, context)
     cfg = ai_vision.llm_config()
+    chat_model = cfg.get("chat_model") or os.getenv("CAMPUSCATS_LLM_MODEL", "").strip() or DEFAULT_CHAT_MODEL
 
     if not cfg["enabled"]:
+        diagnostics.event("agent_chat", "fallback_not_configured", started)
         return _structured_reply(db, message, context)
 
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
@@ -537,6 +542,7 @@ def chat(db, body, media_dir=None):
     messages.append({"role": "user", "content": user_text})
 
     if not _LLM_SLOTS.acquire(blocking=False):
+        diagnostics.event("agent_chat", "fallback_busy", started, config=cfg, model=chat_model)
         busy_fallback = _structured_reply(db, message, context)
         busy_fallback["reply"] += "\n（当前智能对话请求较多，已自动切换为快速本地查库模式。）"
         return busy_fallback
@@ -551,6 +557,7 @@ def chat(db, body, media_dir=None):
             reply = response["choices"][0]["message"]["content"]
             if not isinstance(reply, str) or not reply.strip():
                 raise ValueError("Agent 未返回文本。")
+            diagnostics.event("agent_chat", "ok", started, config=cfg, model=chat_model)
             return dict(local, mode="llm", reply=reply)
 
         for step in range(4):
@@ -567,14 +574,17 @@ def chat(db, body, media_dir=None):
                     resp2 = _call_chat_llm(grounded, cfg, force_plain_chat=True)
                     reply2 = (resp2["choices"][0]["message"].get("content") or "").strip()
                     if reply2:
+                        diagnostics.event("agent_chat", "ok_plain_retry", started, config=cfg, model=chat_model)
                         return dict(local, mode="llm", reply=reply2)
                 raise
             choice = resp["choices"][0]["message"]
             tool_calls = choice.get("tool_calls") or []
             if not tool_calls:
                 if photo and not context["identification"]:
+                    diagnostics.event("agent_chat", "fallback_missing_photo_tool", started, config=cfg, model=chat_model)
                     return _structured_reply(db, message, context)
                 reply_text = (choice.get("content") or "").strip()
+                diagnostics.event("agent_chat", "ok", started, config=cfg, model=chat_model)
                 return {
                     "mode": "llm",
                     "reply": reply_text or "已完成查询，请查看下方卡片。",
@@ -598,8 +608,11 @@ def chat(db, body, media_dir=None):
                         "content": json.dumps(result, ensure_ascii=False),
                     }
                 )
+        diagnostics.event("agent_chat", "fallback_tool_limit", started, config=cfg, model=chat_model)
         return _structured_reply(db, message, context)
-    except (OSError, ValueError, KeyError, IndexError, AttributeError, TypeError):
+    except (OSError, ValueError, KeyError, IndexError, AttributeError, TypeError) as error:
+        diagnostics.event("agent_chat", f"fallback_{diagnostics.upstream_failure(error)}", started,
+                          config=cfg, model=chat_model)
         fallback = _structured_reply(db, message, context)
         fallback["reply"] += "\n（当前大模型接口暂时不可用，已自动切换为本地查库模式。）"
         return fallback

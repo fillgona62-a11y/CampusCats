@@ -7,6 +7,7 @@ plugins {
 
 val releaseCode = providers.gradleProperty("campusVersionCode")
 val releaseName = providers.gradleProperty("campusVersionName")
+val isolatedDebug = providers.gradleProperty("campusIsolatedDebug").map(String::toBoolean).orElse(false)
 val campusOrigin = providers.gradleProperty("campusOrigin").orElse("https://thickearth.online")
 val amapKey = providers.environmentVariable("CAMPUS_ANDROID_AMAP_KEY").orElse("")
 val releaseKeystorePath = providers.environmentVariable("CAMPUS_ANDROID_KEYSTORE").orNull
@@ -40,7 +41,7 @@ android {
 
     buildTypes {
         debug {
-            applicationIdSuffix = ".debug"
+            applicationIdSuffix = if (isolatedDebug.get()) ".experience" else ".debug"
             versionNameSuffix = "-debug"
         }
         release {

@@ -23,6 +23,10 @@ on:
         type: choice
         options: [test, signed, publish]
         default: test
+      isolated_debug:
+        description: Allow the debug APK to install alongside the existing debug app
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -46,7 +50,9 @@ jobs:
           BT=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
           python3 mobile/android/release.py --build-tools "$BT"
       - name: Test and build the Kotlin Android app
-        run: bash mobile/android/gradlew -p mobile/android :app:testDebugUnitTest :app:assembleDebug
+        env:
+          ISOLATED_DEBUG: ${{ inputs.isolated_debug == true }}
+        run: bash mobile/android/gradlew -p mobile/android -PcampusIsolatedDebug="$ISOLATED_DEBUG" :app:testDebugUnitTest :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: CampusCats-Native-Debug

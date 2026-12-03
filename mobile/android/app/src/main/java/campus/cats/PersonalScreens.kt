@@ -14,22 +14,48 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.navigation.NavHostController
@@ -45,6 +71,9 @@ import java.util.UUID
 internal fun AssistantScreen(vm: CampusViewModel, nav: NavHostController, notice: (String) -> Unit) {
     val context = LocalContext.current
     val action = rememberAction(notice)
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val conversation = rememberLazyListState()
     var message by rememberSaveable(vm.identity) { mutableStateOf("") }
     var history by remember(vm.identity) { mutableStateOf(listOf<JSONObject>()) }
     var cards by remember(vm.identity) { mutableStateOf(listOf<JSONObject>()) }
@@ -58,52 +87,99 @@ internal fun AssistantScreen(vm: CampusViewModel, nav: NavHostController, notice
             consent = false
         }
     }
-    Page {
-        Heading("猫猫助手", "问问哪儿有猫，或选一张猫咪照片联合查图。")
-        if (vm.user != null) TextButton(onClick = { nav.open("agent") }) { Text("助手设置") }
-        history.forEach { turn ->
-            Panel {
-                Text(if (turn.text("role") == "user") "你" else "猫猫助手", fontWeight = FontWeight.SemiBold)
-                Text(turn.text("content"))
+    val canSend = !action.busy && (message.isNotBlank() || photo.isNotBlank()) && (photo.isBlank() || consent)
+    fun send() {
+        if (!canSend) return
+        keyboard?.hide()
+        focus.clearFocus()
+        action.run {
+            val payload = jsonOf("message" to message.trim(), "history" to JSONArray(history.takeLast(8)))
+            val attachment = photo.takeIf(String::isNotBlank)?.let(::File)
+            if (attachment != null) {
+                payload.put("photo", photoData(attachment))
+                payload.put("cloud_photo", true)
+                payload.put("require_combined", true)
             }
+            val response = vm.api.json("/agent/chat", payload)
+            history = (history + jsonOf("role" to "user", "content" to message.trim().ifBlank { "查询一张猫咪照片" })
+                + jsonOf("role" to "assistant", "content" to response.text("reply"))).takeLast(24)
+            cards = response.items("cards")
+            message = ""
+            attachment?.delete()
+            photo = ""
+            consent = false
         }
-        cards.forEach { card ->
-            val id = card.optLong("id")
-            if (id > 0) TextButton(onClick = { nav.open("cat/$id") }) { Text(card.text("name")) }
+    }
+    val signedIn = vm.user != null
+    LaunchedEffect(history, signedIn) {
+        if (history.isNotEmpty()) {
+            conversation.animateScrollToItem(history.size + if (signedIn) 1 else 0)
         }
-        Entry("输入问题", message, singleLine = false) { if (!action.busy) message = it }
-        OutlinedButton(enabled = !action.busy, onClick = {
-            picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-        }) { Text(if (photo.isBlank()) "添加照片" else "更换照片") }
-        if (photo.isNotBlank()) {
-            InlineActions {
-                Checkbox(consent, { consent = it }, enabled = !action.busy)
-                Text("同意上传照片做云端联合识别")
-            }
-            TextButton(enabled = !action.busy, onClick = { File(photo).delete(); photo = ""; consent = false }) { Text("移除附件") }
-        }
-        Button(
-            enabled = !action.busy && (message.isNotBlank() || photo.isNotBlank()) && (photo.isBlank() || consent),
-            onClick = {
-                action.run {
-                    val payload = jsonOf("message" to message.trim(), "history" to JSONArray(history.takeLast(8)))
-                    val attachment = photo.takeIf(String::isNotBlank)?.let(::File)
-                    if (attachment != null) {
-                        payload.put("photo", photoData(attachment))
-                        payload.put("cloud_photo", true)
-                        payload.put("require_combined", true)
-                    }
-                    val response = vm.api.json("/agent/chat", payload)
-                    history = (history + jsonOf("role" to "user", "content" to message.trim().ifBlank { "查询一张猫咪照片" })
-                        + jsonOf("role" to "assistant", "content" to response.text("reply"))).takeLast(24)
-                    cards = response.items("cards")
-                    message = ""
-                    attachment?.delete()
-                    photo = ""
-                    consent = false
+    }
+    Column(Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            state = conversation,
+            contentPadding = PaddingValues(horizontal = 19.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item { Text("问问哪儿有猫，或选一张猫咪照片联合查图。") }
+            if (signedIn) item { TextButton(onClick = { nav.open("agent") }) { Text("助手设置") } }
+            items(history) { turn ->
+                Panel {
+                    Text(if (turn.text("role") == "user") "你" else "猫猫助手", fontWeight = FontWeight.SemiBold)
+                    Text(turn.text("content"))
                 }
             }
-        ) { Text(if (action.busy) "正在查询…" else "发送") }
+            items(cards) { card ->
+                val id = card.optLong("id")
+                if (id > 0) TextButton(onClick = { nav.open("cat/$id") }) { Text(card.text("name")) }
+            }
+        }
+        HorizontalDivider()
+        if (photo.isNotBlank()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Checkbox(consent, { consent = it }, enabled = !action.busy)
+                Text("同意上传照片做云端联合识别", Modifier.weight(1f))
+                IconButton(onClick = {
+                    File(photo).delete()
+                    photo = ""
+                    consent = false
+                }, enabled = !action.busy) {
+                    Icon(Icons.Outlined.Close, "移除附件")
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(enabled = !action.busy, onClick = {
+                keyboard?.hide()
+                focus.clearFocus()
+                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }) {
+                Icon(Icons.Outlined.AttachFile, if (photo.isBlank()) "添加照片" else "更换照片")
+            }
+            OutlinedTextField(
+                value = message,
+                onValueChange = { message = it },
+                modifier = Modifier.weight(1f),
+                enabled = !action.busy,
+                label = { Text("输入问题") },
+                maxLines = 3,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { send() }),
+            )
+            FilledIconButton(onClick = { send() }, enabled = canSend) {
+                if (action.busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                else Icon(Icons.AutoMirrored.Outlined.Send, "发送")
+            }
+        }
     }
 }
 
@@ -123,20 +199,32 @@ internal fun AgentSettingsScreen(vm: CampusViewModel, nav: NavHostController, no
         var vision by remember(scope) { mutableStateOf(saved?.text("vision_model").orEmpty()) }
         var protocol by remember(scope) { mutableStateOf(saved?.text("protocol").orEmpty().ifBlank { "tools" }) }
         var key by remember(scope) { mutableStateOf("") }
-        fun save(operation: String) {
+        fun submit(operation: String, target: String? = null) {
             action.run {
-                vm.api.json("/agent/settings", jsonOf("scope" to scope, "action" to operation,
+                val payload = jsonOf("scope" to scope, "action" to operation,
                     "base_url" to url.trim(), "chat_model" to chat.trim(), "vision_model" to vision.trim(),
-                    "protocol" to protocol, "api_key" to key.trim()))
-                notice(when (operation) { "test" -> "模型连接测试通过。"; "remove" -> "配置已移除。"; else -> "配置已保存。" })
-                if (operation != "test") { key = ""; vm.refresh() }
+                    "protocol" to protocol, "api_key" to key.trim())
+                if (target != null) payload.put("test_target", target)
+                val result = vm.api.json("/agent/settings", payload)
+                if (target != null) {
+                    notice(when {
+                        !result.has("chat_tested") -> "连接检查完成，当前服务器暂未支持分项测试。"
+                        target == "chat" && result.optBoolean("chat_tested") -> "对话模型连接通过。"
+                        target == "vision" && result.optBoolean("vision_tested") -> "视觉模型连接通过。"
+                        else -> "服务器未确认本项连接，请稍后再试。"
+                    })
+                } else {
+                    notice(if (operation == "remove") "配置已移除。" else "配置已保存。")
+                    key = ""
+                    vm.refresh()
+                }
             }
         }
         Page {
             Heading("助手设置")
             if (user.text("role") == "reviewer") InlineActions {
-                FilterChip(scope == "personal", { scope = "personal" }, { Text("个人配置") })
-                FilterChip(scope == "shared", { scope = "shared" }, { Text("校园共用") })
+                FilterChip(scope == "personal", { scope = "personal" }, { Text("个人配置") }, enabled = !action.busy)
+                FilterChip(scope == "shared", { scope = "shared" }, { Text("校园共用") }, enabled = !action.busy)
             }
             Entry("API 地址（HTTPS）", url) { url = it }
             Entry("对话模型", chat) { chat = it }
@@ -147,14 +235,19 @@ internal fun AgentSettingsScreen(vm: CampusViewModel, nav: NavHostController, no
                 FilterChip(protocol == "chat", { protocol = "chat" }, { Text("对话协议") })
             }
             InlineActions {
-                Button(enabled = !action.busy && url.isNotBlank() && chat.isNotBlank(), onClick = { save("save") }) {
+                Button(enabled = !action.busy && url.isNotBlank() && chat.isNotBlank(), onClick = { submit("save") }) {
                     Text("保存")
                 }
-                OutlinedButton(enabled = !action.busy && url.isNotBlank() && chat.isNotBlank(), onClick = { save("test") }) {
-                    Text("测试连接")
+                OutlinedButton(enabled = !action.busy && url.isNotBlank() && chat.isNotBlank(),
+                    onClick = { submit("test", "chat") }) {
+                    Text("测试对话")
+                }
+                OutlinedButton(enabled = !action.busy && url.isNotBlank() && vision.isNotBlank(),
+                    onClick = { submit("test", "vision") }) {
+                    Text("测试视觉")
                 }
             }
-            if (saved != null) TextButton(enabled = !action.busy, onClick = { save("remove") }) { Text("移除配置") }
+            if (saved != null) TextButton(enabled = !action.busy, onClick = { submit("remove") }) { Text("移除配置") }
         }
     }
 }

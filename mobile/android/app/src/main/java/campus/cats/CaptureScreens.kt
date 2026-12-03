@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Paint
+import android.graphics.Rect
 import android.location.Location
 import android.location.LocationManager
 import android.net.Uri
@@ -18,19 +20,39 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.CropFree
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -38,6 +60,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -54,8 +77,12 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import android.os.CancellationSignal
@@ -67,18 +94,24 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.UUID
 import kotlin.coroutines.resume
+import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 private val observationZone = ZoneId.of("Asia/Shanghai")
 private val observationFormat = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")
 private fun dateEntry(value: String): String = observationFormat.withZone(observationZone).format(Instant.parse(value))
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId: String?, notice: (String) -> Unit) {
     val context = LocalContext.current
     val owner = vm.user?.optLong("id") ?: 0L
@@ -101,7 +134,14 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
     var requestId by rememberSaveable(draftId, site) { mutableStateOf(UUID.randomUUID().toString()) }
     var camera by rememberSaveable { mutableStateOf(false) }
     var confirm by rememberSaveable { mutableStateOf(false) }
+    var editingBoxes by rememberSaveable(draftId, site) { mutableStateOf(false) }
     var result by remember(vm.api, vm.identity, filename) { mutableStateOf<JSONObject?>(null) }
+    var lookupError by remember(vm.api, vm.identity, filename) { mutableStateOf<String?>(null) }
+    val cameraView = remember { BringIntoViewRequester() }
+
+    LaunchedEffect(camera) {
+        if (camera) cameraView.bringIntoView()
+    }
 
     LaunchedEffect(draft, initialized) {
         if (draft != null && !initialized) {
@@ -125,6 +165,7 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
     fun change() {
         requestId = UUID.randomUUID().toString()
         result = null
+        lookupError = null
     }
     fun replacePhoto(uri: Uri, original: File? = null) {
         action.run {
@@ -135,6 +176,7 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
                 filename = file.path
                 encodedBoxes = "[]"
                 camera = false
+                editingBoxes = false
                 change()
             } finally {
                 original?.delete()
@@ -160,8 +202,11 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
         if (grants.values.any { it }) locate()
         else notice("定位权限未开启，仍可以手动填写校园区域。")
     }
-    val photoPreview by produceState<Bitmap?>(null, filename) {
-        value = withContext(Dispatchers.IO) { photo?.let { BitmapFactory.decodeFile(it.path) } }
+    val photoPreview = key(filename) {
+        val bitmap by produceState<Bitmap?>(null) {
+            value = withContext(Dispatchers.IO) { photo?.let { BitmapFactory.decodeFile(it.path) } }
+        }
+        bitmap
     }
     val areas by produceState(emptyList<String>(), vm.api) {
         value = runCatching { vm.api.json("/areas").strings("areas") }.getOrDefault(emptyList())
@@ -183,6 +228,44 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
             latitude, longitude, accuracy, requestId, consent
         )
     }
+
+    fun openCamera() {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            camera = true
+        } else cameraPermission.launch(Manifest.permission.CAMERA)
+    }
+
+    fun lookup() {
+        val source = photo ?: return
+        val api = vm.api
+        val identity = vm.identity
+        val formId = requestId
+        action.run {
+            lookupError = null
+            result = null
+            try {
+                val response = api.json("/identify", jsonOf(
+                    "photo" to photoData(source), "area" to area.trim(),
+                    "boxes" to boxes.ifEmpty { listOf(PhotoBox.Full) }.toJson(),
+                    "box_mode" to if (boxes.isEmpty()) "auto" else "manual",
+                    "cloud_photo" to true, "require_combined" to true
+                ))
+                if (formId != requestId || vm.api !== api || vm.identity != identity) return@run
+                val detected = readBoxes(response.optJSONArray("detected_boxes"))
+                if (boxes.isEmpty() && detected.isNotEmpty()) {
+                    encodedBoxes = detected.toJson().toString()
+                    requestId = UUID.randomUUID().toString()
+                }
+                result = response
+            } catch (error: IOException) {
+                lookupError = if (error is ApiError && error.status == 422) {
+                    "请重拍并尽量拍清猫咪的脸部或侧身。"
+                } else {
+                    "联合查图暂时不可用，请稍后重试。"
+                }
+            }
+        }
+    }
     if (draftId != null && draftRows == null) {
         Box(Modifier.fillMaxWidth().height(135.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         return
@@ -196,26 +279,20 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
             "拍清脸部或侧身花纹，同一张照片里的小猫可以分别框选。")
         InlineActions {
             Button(enabled = !action.busy, onClick = {
-                if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                    camera = !camera
-                } else cameraPermission.launch(Manifest.permission.CAMERA)
+                if (camera) camera = false else openCamera()
             }) { Text(if (camera) "关闭相机" else "打开相机") }
             OutlinedButton(enabled = !action.busy, onClick = {
                 picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             }) { Text("从相册选择") }
         }
-        if (camera) LiveCamera(action.busy, notice) { path -> replacePhoto(Uri.fromFile(path), path) }
+        if (camera) Column(Modifier.bringIntoViewRequester(cameraView)) {
+            LiveCamera(action.busy, notice) { path -> replacePhoto(Uri.fromFile(path), path) }
+        }
         photoPreview?.let { bitmap ->
-            PhotoMarkup(bitmap, boxes, !action.busy) { box ->
-                if (boxes.size < 8) {
-                    encodedBoxes = (boxes + box).toJson().toString()
-                    change()
-                } else notice("一张照片最多标记 8 只猫。")
+            PhotoMarkup(bitmap, boxes, Modifier.fillMaxWidth())
+            OutlinedButton(enabled = !action.busy, onClick = { editingBoxes = true }) {
+                BoxActionLabel("框选猫咪")
             }
-            if (boxes.isNotEmpty()) TextButton(enabled = !action.busy, onClick = {
-                encodedBoxes = boxes.dropLast(1).toJson().toString()
-                change()
-            }) { Text("撤销最后一个框选") }
         }
         Entry("校园区域", area) { if (!action.busy) { area = it; change() } }
         val areaMatch = areas.filter { it != area && (area.isBlank() || it.contains(area)) }.take(3)
@@ -245,24 +322,9 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
         }
         if (action.busy) CircularProgressIndicator(modifier = Modifier.size(26.dp))
         InlineActions {
-            OutlinedButton(enabled = photo != null && consent && !action.busy, onClick = {
-                action.run {
-                    val response = vm.api.json("/identify", jsonOf(
-                        "photo" to photoData(requireNotNull(photo)), "area" to area.trim(),
-                        "boxes" to boxes.ifEmpty { listOf(PhotoBox.Full) }.toJson(),
-                        "box_mode" to if (boxes.isEmpty()) "auto" else "manual",
-                        "cloud_photo" to true, "require_combined" to true
-                    ))
-                    result = response
-                    if (boxes.isEmpty()) {
-                        val detected = readBoxes(response.optJSONArray("detected_boxes"))
-                        if (detected.isNotEmpty()) {
-                            encodedBoxes = detected.toJson().toString()
-                            requestId = UUID.randomUUID().toString()
-                        }
-                    }
-                }
-            }) { Text("联合查图") }
+            OutlinedButton(enabled = photo != null && consent && !action.busy, onClick = ::lookup) {
+                Text(if (lookupError == null) "联合查图" else "重试查图")
+            }
             OutlinedButton(enabled = photo != null && !action.busy, onClick = {
                 action.run {
                     vm.drafts.save(record(), requireNotNull(photo))
@@ -272,28 +334,33 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
                 }
             }) { Text("保存草稿") }
         }
-        if (vm.user == null) Button(onClick = { nav.open("login") }) { Text("登录后提交目击") }
-        else Button(enabled = photo != null && !action.busy, onClick = {
-            action.run { record(); confirm = true }
-        }) { Text("核对并提交") }
+        lookupError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         result?.let { data ->
             val results = data.items("results")
             if (results.isEmpty()) Panel { Text("请重拍并尽量拍清猫咪的脸部或侧身。") }
             results.forEachIndexed { index, item ->
-                Panel {
-                    if (results.size > 1) Heading("第 ${index + 1} 只")
-                    Text(item.optJSONObject("record_status")?.text("summary")
-                        ?.takeIf { it.isNotBlank() && !item.optBoolean("not_cat") }
-                        ?: "当前证据不足，请尽量拍清脸部或侧身花纹。")
-                    val profile = item.optJSONObject("ai_profile")
-                    profile?.text("coat")?.takeIf(String::isNotBlank)?.let { Text("花色 · $it") }
-                    item.optJSONObject("identity_estimate")?.items("choices")?.forEach {
-                        Text(it.text("name") + " · " + (it.optDouble("weight", 0.0) * 100).toInt() + "%")
-                    }
-                    item.items("candidates").forEach { cat ->
-                        TextButton(onClick = { nav.open("cat/" + cat.optLong("id")) }) { Text(cat.text("name")) }
-                    }
+                LookupCard(photoPreview, item, index + 1) { catId -> nav.open("cat/$catId") }
+            }
+        }
+        if (result != null || lookupError != null) {
+            InlineActions {
+                OutlinedButton(enabled = !action.busy, onClick = ::openCamera) { Text("重拍") }
+                OutlinedButton(enabled = !action.busy && photoPreview != null, onClick = { editingBoxes = true }) {
+                    BoxActionLabel("重新框选")
                 }
+            }
+        }
+        if (vm.user == null) Button(onClick = { nav.open("login") }) { Text("登录后提交目击") }
+        else Button(enabled = photo != null && !action.busy, onClick = {
+            action.run { record(); confirm = true }
+        }) { Text("核对并提交") }
+    }
+    if (editingBoxes && photoPreview != null) {
+        PhotoBoxEditor(photoPreview, encodedBoxes, dismiss = { editingBoxes = false }) { edited ->
+            editingBoxes = false
+            if (edited != boxes) {
+                encodedBoxes = edited.toJson().toString()
+                change()
             }
         }
     }
@@ -342,40 +409,217 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
 }
 
 @Composable
-private fun PhotoMarkup(bitmap: Bitmap, boxes: List<PhotoBox>, enabled: Boolean, add: (PhotoBox) -> Unit) {
+private fun BoxActionLabel(label: String) {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Outlined.CropFree, contentDescription = null, modifier = Modifier.size(18.dp))
+        Text(label)
+    }
+}
+
+@Composable
+private fun PhotoBoxEditor(
+    bitmap: Bitmap,
+    original: String,
+    dismiss: () -> Unit,
+    onDone: (List<PhotoBox>) -> Unit
+) {
+    var draftBoxes by rememberSaveable(original) { mutableStateOf(original) }
+    val boxes = remember(draftBoxes) { readBoxes(JSONArray(draftBoxes)) }
+    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            Modifier.fillMaxWidth().fillMaxHeight().padding(12.dp),
+            shape = RoundedCornerShape(18.dp)
+        ) {
+            Column(
+                Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("框选猫咪", style = MaterialTheme.typography.titleLarge)
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    val ratio = bitmap.width.toFloat() / bitmap.height
+                    val previewWidth = minOf(maxWidth, maxHeight * ratio)
+                    PhotoMarkup(bitmap, boxes, Modifier.width(previewWidth)) { box ->
+                        if (boxes.size < 8) draftBoxes = (boxes + box).toJson().toString()
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        enabled = boxes.isNotEmpty(),
+                        onClick = { draftBoxes = boxes.dropLast(1).toJson().toString() }
+                    ) { Icon(Icons.AutoMirrored.Outlined.Undo, "撤销最后一个框选") }
+                    Text("${boxes.size}/8", modifier = Modifier.weight(1f))
+                    TextButton(onClick = dismiss) { Text("取消") }
+                    Button(onClick = { onDone(boxes) }) { Text("完成") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotoMarkup(
+    bitmap: Bitmap,
+    boxes: List<PhotoBox>,
+    modifier: Modifier,
+    onAdd: ((PhotoBox) -> Unit)? = null
+) {
     var start by remember(bitmap) { mutableStateOf<Offset?>(null) }
     var end by remember(bitmap) { mutableStateOf<Offset?>(null) }
-    val latestAdd by androidx.compose.runtime.rememberUpdatedState(add)
-    Box(
-        Modifier.fillMaxWidth().aspectRatio(bitmap.width.toFloat() / bitmap.height).clip(RoundedCornerShape(18.dp))
-            .pointerInput(bitmap, enabled) {
-                if (!enabled) return@pointerInput
-                fun normalized(point: Offset) = Offset(
-                    (point.x / size.width).coerceIn(0f, 1f), (point.y / size.height).coerceIn(0f, 1f)
-                )
-                detectDragGestures(
-                    onDragStart = { point -> start = normalized(point); end = start },
-                    onDragCancel = { start = null; end = null },
-                    onDragEnd = {
-                        makeBox(start, end)?.takeIf { it.right - it.left >= .015 && it.bottom - it.top >= .015 }
-                            ?.let(latestAdd)
-                        start = null
-                        end = null
-                    }
-                ) { change, _ -> end = normalized(change.position); change.consume() }
+    val latestAdd by androidx.compose.runtime.rememberUpdatedState(onAdd)
+    val drawing = if (onAdd == null) Modifier else Modifier.pointerInput(bitmap) {
+        fun normalized(point: Offset) = Offset(
+            (point.x / size.width).coerceIn(0f, 1f), (point.y / size.height).coerceIn(0f, 1f)
+        )
+        detectDragGestures(
+            onDragStart = { point -> start = normalized(point); end = start },
+            onDragCancel = { start = null; end = null },
+            onDragEnd = {
+                makeBox(start, end)?.takeIf { it.right - it.left >= .015 && it.bottom - it.top >= .015 }
+                    ?.let { latestAdd?.invoke(it) }
+                start = null
+                end = null
             }
+        ) { change, _ -> end = normalized(change.position); change.consume() }
+    }
+    BoxWithConstraints(
+        modifier.aspectRatio(bitmap.width.toFloat() / bitmap.height).clip(RoundedCornerShape(18.dp)).then(drawing)
     ) {
-        Image(bitmap.asImageBitmap(), "拖动框出猫咪的位置", Modifier.matchParentSize(), contentScale = ContentScale.FillBounds)
+        val description = if (onAdd == null) "目击照片，已框选 ${boxes.size} 只" else "拖动框出猫咪的位置"
+        Image(bitmap.asImageBitmap(), description, Modifier.matchParentSize(), contentScale = ContentScale.FillBounds)
         Canvas(Modifier.matchParentSize()) {
             val markings = boxes + listOfNotNull(makeBox(start, end))
             markings.forEach { box ->
                 val upper = Offset((box.left * size.width).toFloat(), (box.top * size.height).toFloat())
                 val rect = Size(((box.right - box.left) * size.width).toFloat(), ((box.bottom - box.top) * size.height).toFloat())
-                drawRect(Color(0x6634AD63), upper, rect)
-                drawRect(Color(0xFFF9FFF9), upper, rect, style = Stroke(width = 3.dp.toPx()))
+                drawRect(Color(0x99253B30), upper, rect, style = Stroke(width = 5.dp.toPx()))
+                drawRect(Color(0xFFF9FFF9), upper, rect, style = Stroke(width = 2.dp.toPx()))
+            }
+        }
+        val badge = minOf(26.dp, maxWidth, maxHeight)
+        val availableX = maxWidth - badge
+        val availableY = maxHeight - badge
+        val density = LocalDensity.current
+        boxes.forEachIndexed { index, box ->
+            Box(
+                Modifier.offset {
+                    with(density) {
+                        IntOffset(
+                            minOf(availableX, maxWidth * box.left.toFloat()).roundToPx(),
+                            minOf(availableY, maxHeight * box.top.toFloat()).roundToPx()
+                        )
+                    }
+                }.size(badge)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    (index + 1).toString(),
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    style = MaterialTheme.typography.labelMedium
+                )
             }
         }
     }
+}
+
+@Composable
+private fun LookupCard(bitmap: Bitmap?, item: JSONObject, number: Int, openCat: (Long) -> Unit) {
+    var expanded by remember(item) { mutableStateOf(false) }
+    val box = readBoxes(JSONArray().put(item.optJSONArray("box"))).firstOrNull()
+    val thumbnail = remember(bitmap, box) {
+        if (bitmap != null && box != null) cropThumbnail(bitmap, box).asImageBitmap() else null
+    }
+    val estimate = item.optJSONObject("identity_estimate")
+    val choices = estimate?.items("choices").orEmpty()
+    val chosen = choices.firstOrNull { it.text("key") == estimate?.text("choice") }
+    val primary = chosen ?: choices.firstOrNull()
+    val alternatives = choices.filter { it !== primary }
+    val candidates = item.items("candidates").associateBy { it.optLong("id") }
+    val matched = chosen?.text("key")?.toLongOrNull()?.let(candidates::get)
+    val profile = item.optJSONObject("ai_profile")
+    val rejected = item.optBoolean("not_cat")
+    val scoreLabel = if (estimate?.optBoolean("calibrated") == true) "匹配评分" else "参考评分"
+    val decision = when {
+        rejected -> "请重拍，拍清脸部或侧身花纹"
+        estimate?.text("decision") == "existing" -> "预计归入「${chosen?.text("name") ?: matched?.text("name") ?: "已有档案"}」"
+        estimate?.text("decision") == "new" -> "预计建立新档案"
+        else -> "提交后进入社区辨认"
+    }
+
+    Panel {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (thumbnail != null) {
+                Image(
+                    thumbnail, "第 $number 只的裁图", Modifier.size(80.dp).clip(RoundedCornerShape(8.dp)),
+                    contentScale = ContentScale.Fit
+                )
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("第 $number 只", style = MaterialTheme.typography.titleMedium)
+                Text(decision)
+            }
+        }
+        if (!rejected) {
+            primary?.let {
+                val score = identityScore(it.optDouble("weight"))
+                if (score != null) Text("$scoreLabel · ${it.text("name")} $score")
+            }
+            profile?.text("coat")?.takeIf { it.isNotBlank() }?.let { Text("花色 · $it") }
+            val breed = profile?.text("breed")?.takeUnless { it.isBlank() || it in listOf("未知", "待确认", "unknown") }
+            Text(if (breed == null) "品种待确认" else "模型推测品种 · $breed")
+            val certified = matched?.takeIf { it.text("breed_status") == "verified" }?.text("breed")
+            if (!certified.isNullOrBlank()) Text("档案已认证品种 · $certified")
+
+            if (matched != null) {
+                TextButton(onClick = { openCat(matched.optLong("id")) }) { Text("查看猫咪档案") }
+            }
+            if (alternatives.isNotEmpty()) {
+                TextButton(onClick = { expanded = !expanded }) {
+                    Text(if (expanded) "收起辨认依据" else "查看其他可能")
+                }
+                if (expanded) alternatives.forEach { candidate ->
+                    val label = candidate.text("name")
+                    val score = identityScore(candidate.optDouble("weight"))
+                    val id = candidate.text("key").toLongOrNull()
+                    val text = if (score == null) label else "$label · $score"
+                    if (id != null && candidates.containsKey(id)) {
+                        TextButton(onClick = { openCat(id) }) { Text(text) }
+                    } else Text(text)
+                }
+            }
+        }
+    }
+}
+
+private fun cropThumbnail(bitmap: Bitmap, box: PhotoBox): Bitmap {
+    val left = (box.left * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
+    val top = (box.top * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
+    val right = ceil(box.right * bitmap.width).toInt().coerceIn(left + 1, bitmap.width)
+    val bottom = ceil(box.bottom * bitmap.height).toInt().coerceIn(top + 1, bitmap.height)
+    val scale = minOf(1.0, 240.0 / maxOf(right - left, bottom - top))
+    val width = ((right - left) * scale).roundToInt().coerceAtLeast(1)
+    val height = ((bottom - top) * scale).roundToInt().coerceAtLeast(1)
+    return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
+        android.graphics.Canvas(it).drawBitmap(
+            bitmap, Rect(left, top, right, bottom), Rect(0, 0, width, height), Paint(Paint.FILTER_BITMAP_FLAG)
+        )
+    }
+}
+
+internal fun identityScore(weight: Double): String? {
+    if (weight !in 0.0..1.0) return null
+    val percent = BigDecimal.valueOf(weight).setScale(12, RoundingMode.HALF_EVEN).movePointRight(2)
+    val displayed = percent.setScale(2, RoundingMode.HALF_UP).stripTrailingZeros()
+    val threshold = BigDecimal.valueOf(60)
+    if (displayed.compareTo(threshold) == 0) {
+        if (percent > threshold) return "略高于 60%"
+        if (percent < threshold) return "略低于 60%"
+    }
+    return "${displayed.toPlainString()}%"
 }
 
 private fun makeBox(start: Offset?, end: Offset?): PhotoBox? = if (start == null || end == null) null else

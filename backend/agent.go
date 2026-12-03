@@ -85,7 +85,7 @@ func normalizeProviderURL(value string) (string, error) {
 	return strings.TrimRight(strings.TrimSuffix(strings.TrimRight(value, "/"), "/chat/completions"), "/"), nil
 }
 
-func readProviderInput(body map[string]any) (agentProvider, string, error) {
+func readProviderInput(body map[string]any, target string) (agentProvider, string, error) {
 	var provider agentProvider
 	value, err := agentField(body, "base_url", 400, true)
 	if err != nil {
@@ -94,11 +94,14 @@ func readProviderInput(body map[string]any) (agentProvider, string, error) {
 	if provider.BaseURL, err = normalizeProviderURL(value); err != nil {
 		return provider, "", err
 	}
-	if provider.ChatModel, err = agentField(body, "chat_model", 160, true); err != nil {
+	if provider.ChatModel, err = agentField(body, "chat_model", 160, target != "vision"); err != nil {
 		return provider, "", err
 	}
 	if provider.VisionModel, err = agentField(body, "vision_model", 160, false); err != nil {
 		return provider, "", err
+	}
+	if target == "vision" && provider.VisionModel == "" {
+		return provider, "", problem(http.StatusBadRequest, "请填写视觉模型。")
 	}
 	provider.Protocol = "tools"
 	if raw, exists := body["protocol"]; exists {
@@ -152,7 +155,17 @@ func (s *server) configureAgent(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	case "save", "test":
-		provider, key, err := readProviderInput(body)
+		target := ""
+		if action == "test" {
+			if value, exists := body["test_target"]; exists {
+				var ok bool
+				target, ok = value.(string)
+				if !ok || (target != "" && target != "chat" && target != "vision") {
+					return problem(http.StatusBadRequest, "请选择对话或视觉连接测试。")
+				}
+			}
+		}
+		provider, key, err := readProviderInput(body, target)
 		if err != nil {
 			return err
 		}
@@ -162,9 +175,10 @@ func (s *server) configureAgent(w http.ResponseWriter, r *http.Request) error {
 			}
 			return internalResult(w, r, "agent-test", struct {
 				agentProvider
-				Owner int64  `json:"owner"`
-				Key   string `json:"api_key"`
-			}{provider, owner, key})
+				Owner  int64  `json:"owner"`
+				Key    string `json:"api_key"`
+				Target string `json:"test_target,omitempty"`
+			}{provider, owner, key, target})
 		}
 		if err := s.saveProvider(r, owner, provider, key); err != nil {
 			return err
