@@ -49,7 +49,7 @@ Web 端高德 Key 在高德控制台绑定公网域名。按 `amap-nginx.conf.ex
 /srv/campuscats/vision-venv/bin/python -B server/app.py --promote reviewer@example.edu
 ```
 
-备份需要同版本或支持当前库版本的 `pg_dump` 与 `pg_restore`。在低写入时段执行 `save`，归档会保存数据库和它引用的照片，另行保管数据目录的 `agent-key.fernet`。恢复演练使用新的空库、空媒体目录以及原加密密钥。
+备份与恢复使用和数据库同一主版本的 `pg_dump` 与 `pg_restore`，并将对应的 PostgreSQL 客户端目录放在 `PATH` 前面。低写入时段执行 `save`，归档会保存数据库和它引用的照片，另行保管数据目录的 `agent-key.fernet`。恢复演练使用同主版本的空库、空媒体目录以及原加密密钥。
 
 ```bash
 /srv/campuscats/vision-venv/bin/python -B server/backup_postgres.py save /srv/private-backups/campuscats.zip
