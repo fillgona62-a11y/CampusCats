@@ -5,24 +5,28 @@ on:
     branches: [main]
     paths:
       - 'mobile/android/**'
-      - 'downloads/CampusCats-Android.apk'
       - 'downloads/android-release.json'
       - 'server/android-release-signer.txt'
       - '.github/workflows/build-apk.yml'
+      - '.github/workflows/release.yml'
   pull_request:
     paths:
       - 'mobile/android/**'
-      - 'downloads/CampusCats-Android.apk'
       - 'downloads/android-release.json'
       - 'server/android-release-signer.txt'
       - '.github/workflows/build-apk.yml'
+      - '.github/workflows/release.yml'
   workflow_dispatch:
     inputs:
       mode:
-        description: Build a test APK, prepare a release for local signing, sign a candidate, or publish an official update
+        description: Build, sign, or publish an Android APK
         type: choice
-        options: [test, unsigned, signed, publish]
+        options: [test, unsigned, signed, prerelease, publish]
         default: test
+      prerelease_id:
+        description: Test Release suffix, such as qa1 (prerelease mode only)
+        type: string
+        default: ''
       isolated_debug:
         description: Allow the debug APK to install alongside the existing debug app
         type: boolean
@@ -46,6 +50,8 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
       - name: Verify the published APK and update metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           BT=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
           python3 mobile/android/release.py --build-tools "$BT"
@@ -91,7 +97,7 @@ jobs:
           script: bash mobile/android/gradlew -p mobile/android :app:connectedDebugAndroidTest
 
   sign:
-    if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'signed' || inputs.mode == 'publish')
+    if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'signed' || inputs.mode == 'prerelease' || inputs.mode == 'publish')
     needs: [build, device-tests]
     runs-on: ubuntu-latest
     steps:
@@ -113,6 +119,9 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           CAMPUS_ANDROID_AMAP_KEY: ${{ secrets.CAMPUS_ANDROID_AMAP_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
+          PRERELEASE_ID: ${{ inputs.prerelease_id }}
         run: |
           set -euo pipefail
           if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
@@ -128,42 +137,30 @@ jobs:
           export CAMPUS_ANDROID_KEY_ALIAS="${ANDROID_KEY_ALIAS:-pilot}"
           export CAMPUS_ANDROID_STORE_PASSWORD="${ANDROID_KEYSTORE_PASSWORD:-android}"
           export CAMPUS_ANDROID_KEY_PASSWORD="${ANDROID_KEY_PASSWORD:-$CAMPUS_ANDROID_STORE_PASSWORD}"
+          args=()
+          if [[ "$MODE" == prerelease ]]; then
+            version=$(sed -n 's/^campusVersionName=//p' mobile/android/gradle.properties)
+            args+=(--prerelease-tag "v$version-test.$PRERELEASE_ID")
+          fi
           bash mobile/android/gradlew -p mobile/android :app:assembleRelease
-          python3 mobile/android/release.py --build-tools "$BT" --verify-candidate mobile/android/app/build/outputs/apk/release/app-release.apk
-          cp mobile/android/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/CampusCats-Android.apk"
+          mkdir "$RUNNER_TEMP/android-signed"
+          cp mobile/android/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/android-signed/CampusCats-Android.apk"
+          python3 mobile/android/release.py --build-tools "$BT" \
+            --verify-candidate "$RUNNER_TEMP/android-signed/CampusCats-Android.apk" \
+            --write-candidate-manifest "$RUNNER_TEMP/android-signed/android-release.json" "${args[@]}"
       - uses: actions/upload-artifact@v4
         with:
           name: CampusCats-Native-Signed
-          path: ${{ runner.temp }}/CampusCats-Android.apk
+          path: ${{ runner.temp }}/android-signed/
           if-no-files-found: error
+          overwrite: true
 
   publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'publish' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'prerelease' || (inputs.mode == 'publish' && github.ref == 'refs/heads/main'))
     needs: sign
-    runs-on: ubuntu-latest
+    uses: ./.github/workflows/release.yml
     permissions:
       contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: actions/download-artifact@v4
-        with:
-          name: CampusCats-Native-Signed
-          path: ${{ runner.temp }}/android-publication
-      - name: Publish the APK and its update metadata on main
-        run: |
-          set -euo pipefail
-          BT=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
-          python3 mobile/android/release.py --build-tools "$BT" --publish "$RUNNER_TEMP/android-publication/CampusCats-Android.apk"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add downloads/CampusCats-Android.apk downloads/android-release.json
-          if git diff --cached --quiet; then
-            echo "APK and update metadata are already published."
-            exit 0
-          fi
-          git commit -m "发布琴园有猫原生安卓安装包"
-          git push origin HEAD:main
+    with:
+      prerelease: ${{ inputs.mode == 'prerelease' }}
+      prerelease_id: ${{ inputs.prerelease_id }}
