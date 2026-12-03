@@ -8,7 +8,8 @@
 
 ## 手机安装
 
-- **Android 8.0 及以上**可安装正式 APK。当前下载版本见版本元数据，原生调试包可在 Android APK 工作流产物中获取。联网登录后可投稿，也可以先保存本机草稿。在「我的手记」可检查客户端更新。[官网下载 APK](https://thickearth.online/downloads/CampusCats-Android.apk) · [GitHub 下载 APK](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-Android.apk) · [版本元数据](downloads/android-release.json)
+- **Android 8.0 及以上**可安装正式 APK。联网登录后可投稿，也可以先保存本机草稿。在「我的手记」可检查客户端更新。[官网下载正式 APK](https://thickearth.online/downloads/CampusCats-Android.apk) · [GitHub 下载正式 APK](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-Android.apk) · [正式版本信息](downloads/android-release.json)
+- **原生 Android 调试版**可与正式版并存。登录 GitHub，打开主分支最近一次成功的 Android APK 构建，在产物中下载 `CampusCats-Native-Debug`。[主分支构建与调试包](https://github.com/fillgona62-a11y/CampusCats/actions/workflows/build-apk.yml?query=branch%3Amain)
 - **iPhone / iPad**可用 Safari 打开在线图鉴，点「分享」→「添加到主屏幕」，以后从桌面图标进入。[打开在线图鉴](https://thickearth.online/)
 - **iOS 开发者**可在 Mac 上解压工程，用 Xcode 打开 `CampusCats.xcodeproj`，在「Signing & Capabilities」选择开发团队后运行到真机。[下载 Xcode 工程 ZIP](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-iOS-Xcode.zip)
 
@@ -62,7 +63,20 @@ python -m pip install "opencv-python-headless>=4.11,<5"
 
 * **服务端部署与运维**：单机与双机分离部署、Nginx 反向代理缓存、一致性备份恢复及并发压测方法见 [试点部署指南](deploy/README.md)。
 
-## 版本记录（v0.4.0 至 v0.6.6）
+## 许可证
+
+项目原创代码和文档采用 MIT 许可证。第三方代码、模型和素材沿用各自的许可证与署名条款。[MIT 许可证](LICENSE) · [示例照片来源](web/assets/PHOTO-SOURCE.txt) · [OpenCV 许可证](web/assets/OpenCV-LICENSE.txt)
+
+## 版本记录
+
+### 0.7.0 原生安卓调试版
+
+- 默认安卓工程使用 Kotlin、Jetpack Compose 和 Room，主分支的 GitHub Actions 提供调试包。
+- 新部署默认用 Go 和 PostgreSQL，Python 继续提供视觉识别和助手模型。线上数据库切换随独立的部署发布进行。
+
+### 0.6.8 正式版
+
+- 识别达到自动处理条件时，系统直接关联已有档案或建立新档案。其余目击进入 24 小时社区辨认投票。
 
 ### 琴园有猫 0.6.6 更新说明
 
