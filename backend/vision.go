@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -36,9 +37,15 @@ type visionEndpoint struct {
 
 type visionTraceKey struct{}
 
+func newVisionID() string {
+	var id [16]byte
+	rand.Read(id[:])
+	return hex.EncodeToString(id[:])
+}
+
 func traceVision(next func(http.ResponseWriter, *http.Request) error) func(http.ResponseWriter, *http.Request) error {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		id := rand.Text()
+		id := newVisionID()
 		w.Header().Set("X-Request-ID", id)
 		return next(w, r.WithContext(context.WithValue(r.Context(), visionTraceKey{}, id)))
 	}
@@ -59,7 +66,7 @@ func (endpoint visionEndpoint) call(r *http.Request, action string, body any, re
 	started := time.Now()
 	id, _ := r.Context().Value(visionTraceKey{}).(string)
 	if id == "" {
-		id = rand.Text()
+		id = newVisionID()
 	}
 	status := 0
 	outcome := "unavailable"

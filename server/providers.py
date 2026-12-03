@@ -163,8 +163,10 @@ def _test_provider(url, key, model, vision, protocol, target, owner):
         if error is not None:
             prefix = "对话模型已连通，但视觉模型测试失败。" if chat_tested else "视觉模型连接测试失败。"
             raise Problem(prefix + (error or "请核对视觉模型名是否支持图片输入。"), 422)
-    return {"ok": True, "model": model, "vision_model": vision or None,
-            "chat_tested": chat_tested, "vision_tested": vision_tested}
+    result = {"ok": True, "model": model, "vision_model": vision or None, "vision_tested": vision_tested}
+    if target:
+        result["chat_tested"] = chat_tested
+    return result
 
 
 def configure(db, owner, body, folder):

@@ -93,6 +93,14 @@ def exercise_agent(go, python, path, member, reviewer, reviewer_id):
     result = request(go, "/api/agent/settings", dict(payload, action="test", api_key=""), reviewer)
     assert result[:2] == (200, {"ok": True, "model": "campus-fixture",
                               "vision_model": "vision-fixture", "vision_tested": True}), result[:2]
+    status, result, headers = request(go, "/api/agent/settings",
+                                      dict(payload, action="test", test_target="vision", chat_model="", api_key=""), reviewer)
+    assert status == 200 and result["vision_tested"] and not result["chat_tested"], (status, result)
+    trace_id = headers["X-Request-ID"]
+    assert len(trace_id) == 32 and all(ch in "0123456789abcdef" for ch in trace_id), trace_id
+    status, result, _ = request(go, "/api/agent/settings",
+                                 dict(payload, action="test", test_target="chat", api_key=""), reviewer)
+    assert status == 200 and result["chat_tested"] and not result["vision_tested"], (status, result)
     assert request(go, "/api/agent/status", cookie=member)[1]["chat_model"] == "reused-key"
     personal = dict(payload, scope="personal", chat_model="personal-fixture")
     assert request(python, "/api/agent/settings", personal, member)[0] == 200

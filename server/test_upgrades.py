@@ -13,6 +13,7 @@ from unittest import mock
 
 from PIL import Image, ImageDraw
 
+import diagnostics
 from app import App
 from catalog import connect
 
@@ -410,6 +411,20 @@ class UpgradeFeatureTests(unittest.TestCase):
         self.assertNotIn(config["api_key"], output)
         self.assertNotIn(config["base_url"], output)
         self.assertNotIn("data:image", output)
+
+    def test_go_vision_request_id_and_invalid_header(self):
+        forwarded = "e268346e089eaf9b89d9381af90e79df"
+        invalid = "attacker-controlled value"
+        for header in (forwarded, invalid):
+            token = diagnostics.begin(header)
+            try:
+                actual = diagnostics.request_id.get()
+                if header == forwarded:
+                    self.assertEqual(actual, forwarded)
+                else:
+                    self.assertRegex(actual, r"^[0-9a-f]{32}$")
+            finally:
+                diagnostics.request_id.reset(token)
 
 
 if __name__ == "__main__":

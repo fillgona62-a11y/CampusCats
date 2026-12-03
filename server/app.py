@@ -167,7 +167,9 @@ class App:
             "/api/identify": "identify",
             "/api/sightings": "legacy-upload",
         }.get(path) if method == "POST" else None
-        request_token = diagnostics.begin(env.get("HTTP_X_REQUEST_ID")) if diagnostic_stage else None
+        request_token = diagnostics.begin(None) if diagnostic_stage else None
+        if request_token is not None:
+            headers.append(("X-Request-ID", diagnostics.request_id.get()))
         started = time.monotonic()
         status = 200
         try:

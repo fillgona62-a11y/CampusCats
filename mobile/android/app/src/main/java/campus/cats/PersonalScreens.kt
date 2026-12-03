@@ -242,7 +242,7 @@ internal fun AgentSettingsScreen(vm: CampusViewModel, nav: NavHostController, no
                     onClick = { submit("test", "chat") }) {
                     Text("测试对话")
                 }
-                OutlinedButton(enabled = !action.busy && url.isNotBlank() && chat.isNotBlank() && vision.isNotBlank(),
+                OutlinedButton(enabled = !action.busy && url.isNotBlank() && vision.isNotBlank(),
                     onClick = { submit("test", "vision") }) {
                     Text("测试视觉")
                 }

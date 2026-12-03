@@ -533,6 +533,8 @@ private fun LookupCard(bitmap: Bitmap?, item: JSONObject, number: Int, openCat: 
     val estimate = item.optJSONObject("identity_estimate")
     val choices = estimate?.items("choices").orEmpty()
     val chosen = choices.firstOrNull { it.text("key") == estimate?.text("choice") }
+    val primary = chosen ?: choices.firstOrNull()
+    val alternatives = choices.filter { it !== primary }
     val candidates = item.items("candidates").associateBy { it.optLong("id") }
     val matched = chosen?.text("key")?.toLongOrNull()?.let(candidates::get)
     val profile = item.optJSONObject("ai_profile")
@@ -562,7 +564,7 @@ private fun LookupCard(bitmap: Bitmap?, item: JSONObject, number: Int, openCat: 
             }
         }
         if (!rejected) {
-            (chosen ?: choices.firstOrNull())?.let {
+            primary?.let {
                 val score = identityScore(it.optDouble("weight"))
                 if (score != null) Text("$scoreLabel · ${it.text("name")} $score")
             }
@@ -572,11 +574,14 @@ private fun LookupCard(bitmap: Bitmap?, item: JSONObject, number: Int, openCat: 
             val certified = matched?.takeIf { it.text("breed_status") == "verified" }?.text("breed")
             if (!certified.isNullOrBlank()) Text("档案已认证品种 · $certified")
 
-            if (choices.isNotEmpty()) {
+            if (matched != null) {
+                TextButton(onClick = { openCat(matched.optLong("id")) }) { Text("查看猫咪档案") }
+            }
+            if (alternatives.isNotEmpty()) {
                 TextButton(onClick = { expanded = !expanded }) {
                     Text(if (expanded) "收起辨认依据" else "查看其他可能")
                 }
-                if (expanded) choices.forEach { candidate ->
+                if (expanded) alternatives.forEach { candidate ->
                     val label = candidate.text("name")
                     val score = identityScore(candidate.optDouble("weight"))
                     val id = candidate.text("key").toLongOrNull()
