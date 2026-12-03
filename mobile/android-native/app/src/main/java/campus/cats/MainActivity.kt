@@ -1,0 +1,388 @@
+package campus.cats
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.outlined.Pets
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavHostController
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+internal val Ink = Color(0xFF252D25)
+internal val Paper = Color(0xFFFFF8EE)
+internal val Forest = Color(0xFF284437)
+internal val Clay = Color(0xFF984C30)
+internal val Sand = Color(0xFFF0E5D4)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            MaterialTheme(
+                colorScheme = lightColorScheme(
+                    primary = Forest, onPrimary = Color.White, primaryContainer = Color(0xFFDDEADF),
+                    secondary = Clay, secondaryContainer = Color(0xFFF0D5C3),
+                    surface = Paper, background = Paper, onSurface = Ink,
+                    surfaceContainer = Color(0xFFF8EEDE), outline = Color(0xFF887D6E)
+                )
+            ) { CampusApp() }
+        }
+    }
+}
+
+internal class CampusViewModel(application: Application) : AndroidViewModel(application) {
+    private val settings = application.getSharedPreferences("campus_native_settings", 0)
+    val legacyOrigin: String? = application.getSharedPreferences("campuscats", 0).getString("origin", null)
+    private fun configured() = sequenceOf(settings.getString("site", null), legacyOrigin, BuildConfig.CAMPUS_ORIGIN)
+        .filterNotNull()
+        .mapNotNull { runCatching { originUrl(it) }.getOrNull() }
+        .first()
+    var api by mutableStateOf(CampusApi(application, configured()))
+        private set
+    val drafts = Drafts(application)
+    var user by mutableStateOf<JSONObject?>(null)
+        private set
+    var revision by mutableStateOf(0)
+        private set
+    var identity by mutableStateOf(0)
+        private set
+
+    fun refresh() { revision++ }
+
+    suspend fun session() {
+        val siteApi = api
+        val reply = siteApi.json("/session").optJSONObject("user")
+        if (api !== siteApi) return
+        if (user?.optLong("id") != reply?.optLong("id")) identity++
+        user = reply
+    }
+
+    suspend fun signIn(action: String, body: JSONObject): String {
+        val siteApi = api
+        val reply = siteApi.json("/" + action, body)
+        if (api === siteApi) {
+            user = reply.optJSONObject("user")
+            identity++
+            refresh()
+        }
+        return reply.text("recovery_code")
+    }
+
+    suspend fun signOut() {
+        val siteApi = api
+        siteApi.json("/logout", JSONObject())
+        siteApi.clearSession()
+        user = null
+        identity++
+        refresh()
+    }
+
+    suspend fun deleteAccount(password: String) {
+        val siteApi = api
+        siteApi.json("/account/delete", jsonOf("password" to password, "confirm" to true))
+        siteApi.clearSession()
+        user = null
+        identity++
+        refresh()
+    }
+
+    fun switchSite(value: String) {
+        val target = originUrl(value)
+        if (target == api.origin) return
+        settings.edit().putString("site", target.toString()).apply()
+        api = CampusApi(getApplication(), target)
+        user = null
+        identity++
+        refresh()
+    }
+}
+
+private data class Tab(val route: String, val label: String, val icon: ImageVector)
+
+private val tabs = listOf(
+    Tab("home", "日记", Icons.Outlined.AutoStories),
+    Tab("atlas", "图鉴", Icons.AutoMirrored.Outlined.MenuBook),
+    Tab("capture", "拍照", Icons.Outlined.CameraAlt),
+    Tab("community", "社区", Icons.Outlined.Forum),
+    Tab("me", "我的", Icons.Outlined.PersonOutline)
+)
+
+private val labels = mapOf(
+    "cat/{id}" to "猫咪档案", "login" to "账号", "drafts" to "本机草稿",
+    "draft/{id}" to "编辑草稿", "map" to "校园地图", "assistant" to "猫猫助手",
+    "agent" to "助手设置", "album" to "我的相册", "receipt/{id}" to "目击回执",
+    "surveys" to "定点观察", "updates" to "应用更新", "review" to "档案维护"
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CampusApp(vm: CampusViewModel = viewModel()) {
+    val nav = rememberNavController()
+    val entry by nav.currentBackStackEntryAsState()
+    val current = entry?.destination?.route
+    val snackbars = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val showMessage: (String) -> Unit = { message -> scope.launch { snackbars.showSnackbar(message) } }
+    LaunchedEffect(vm.api) {
+        runCatching { vm.session() }
+    }
+    LegacyDraftMigration(vm.drafts, vm.legacyOrigin) { showMessage(it) }
+
+    Scaffold(
+        containerColor = Paper,
+        contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = { SnackbarHost(snackbars) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(labels[current] ?: "琴园有猫", fontWeight = FontWeight.SemiBold)
+                },
+                navigationIcon = {
+                    if (current != null && tabs.none { it.route == current }) {
+                        IconButton(onClick = { nav.popBackStack() }) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回")
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper)
+            )
+        },
+        bottomBar = {
+            NavigationBar(containerColor = Paper) {
+                tabs.forEach { tab ->
+                    NavigationBarItem(
+                        selected = tab.route == current || (tab.route == "capture" && current == "draft/{id}"),
+                        onClick = { nav.open(tab.route) },
+                        icon = { Icon(tab.icon, contentDescription = null) },
+                        label = { Text(tab.label) }
+                    )
+                }
+            }
+        }
+    ) { padding ->
+        NavHost(
+            navController = nav,
+            startDestination = "home",
+            modifier = Modifier.fillMaxSize().padding(padding),
+            enterTransition = {
+                fadeIn(tween(180)) + slideIntoContainer(AnimatedContentTransitionScope.SlideDirection.Start, tween(235)) { it / 11 }
+            },
+            exitTransition = { fadeOut(tween(140)) },
+            popEnterTransition = {
+                fadeIn(tween(175)) + slideIntoContainer(AnimatedContentTransitionScope.SlideDirection.End, tween(210)) { it / 11 }
+            },
+            popExitTransition = { fadeOut(tween(140)) }
+        ) {
+            composable("home") { HomeScreen(vm, nav) }
+            composable("atlas") { AtlasScreen(vm, nav) }
+            composable("capture") { CaptureScreen(vm, nav, null, showMessage) }
+            composable("community") { CommunityScreen(vm, nav, showMessage) }
+            composable("me") { MeScreen(vm, nav, showMessage) }
+            composable("login") { LoginScreen(vm, nav) }
+            composable("drafts") { DraftsScreen(vm, nav, showMessage) }
+            composable("draft/{id}") { view -> CaptureScreen(vm, nav, view.arguments?.getString("id"), showMessage) }
+            composable("map") { MapScreen(vm, nav) }
+            composable("assistant") { AssistantScreen(vm, nav, showMessage) }
+            composable("agent") { AgentSettingsScreen(vm, nav, showMessage) }
+            composable("album") { AlbumScreen(vm, nav) }
+            composable("surveys") { SurveysScreen(vm, nav, showMessage) }
+            composable("updates") { UpdatesScreen(vm, showMessage) }
+            composable("review") { ReviewScreen(vm, nav, showMessage) }
+            composable("cat/{id}", arguments = listOf(navArgument("id") { type = NavType.LongType })) { view ->
+                CatScreen(vm, nav, view.arguments?.getLong("id") ?: 0L, showMessage)
+            }
+            composable("receipt/{id}", arguments = listOf(navArgument("id") { type = NavType.LongType })) { view ->
+                ReceiptScreen(vm, nav, view.arguments?.getLong("id") ?: 0L)
+            }
+        }
+    }
+}
+
+internal fun NavHostController.open(route: String) {
+    if (currentDestination?.route == route) return
+    navigate(route) {
+        launchSingleTop = true
+        if (tabs.any { it.route == route }) {
+            popUpTo("home") { saveState = true }
+            restoreState = true
+        }
+    }
+}
+
+@Composable
+internal fun Page(content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 19.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        content = content
+    )
+}
+
+@Composable
+internal fun Panel(content: @Composable ColumnScope.() -> Unit) {
+    Card(
+        shape = RoundedCornerShape(23.dp), modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFCF6))
+    ) {
+        Column(Modifier.padding(17.dp), verticalArrangement = Arrangement.spacedBy(9.dp), content = content)
+    }
+}
+
+@Composable
+internal fun Heading(title: String, detail: String? = null) {
+    Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+    if (!detail.isNullOrBlank()) Text(detail, style = MaterialTheme.typography.bodyMedium, color = Color(0xFF625D51))
+}
+
+@Composable
+internal fun LoginRequired(nav: NavHostController, title: String, detail: String) {
+    Page {
+        Heading(title, detail)
+        Button(onClick = { nav.open("login") }) { Text("登录或注册") }
+    }
+}
+
+private data class LoadResult(val data: JSONObject? = null, val error: String? = null)
+
+@Composable
+internal fun DataPage(vm: CampusViewModel, path: String, content: @Composable (JSONObject) -> Unit) {
+    var retry by remember(path) { mutableStateOf(0) }
+    key(vm.api, vm.identity, vm.revision, path, retry) {
+        val result by produceState(LoadResult()) {
+            try {
+                val api = vm.api
+                val guest = vm.user == null
+                val canCache = guest && (path == "/home" || path == "/journal")
+                val data = try {
+                    api.json(path).also { if (canCache) vm.drafts.cache(api.origin.toString(), path, it) }
+                } catch (error: java.io.IOException) {
+                    if (!canCache || error is ApiError) throw error
+                    vm.drafts.cached(api.origin.toString(), path) ?: throw error
+                }
+                value = LoadResult(data = data)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                value = LoadResult(error = error.userMessage())
+            }
+        }
+        result.data?.let { content(it) } ?: Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            val error = result.error
+            if (error == null) CircularProgressIndicator()
+            else Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(error, modifier = Modifier.padding(horizontal = 18.dp))
+                Button(onClick = { retry++ }) { Text("重试") }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CampusPhoto(vm: CampusViewModel, path: String, label: String, modifier: Modifier = Modifier.height(155.dp)) {
+    val bitmap by produceState<Bitmap?>(null, path, vm.api, vm.identity) {
+        value = null
+        if (path.isNotBlank()) value = vm.api.image(path)
+    }
+    Box(modifier.fillMaxWidth().background(Sand), contentAlignment = Alignment.Center) {
+        val image = bitmap
+        if (image == null) Icon(Icons.Outlined.Pets, null, tint = Forest)
+        else Image(image.asImageBitmap(), label, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+    }
+}
+
+internal fun Exception.userMessage(): String = when (this) {
+    is ApiError, is IllegalArgumentException -> message ?: "请核对当前输入。"
+    else -> "暂时无法完成操作，请检查网络或稍后重试。"
+}
+
+internal fun campusTime(raw: String): String = runCatching {
+    DateTimeFormatter.ofPattern("M月d日 HH:mm").withZone(ZoneId.of("Asia/Shanghai")).format(Instant.parse(raw))
+}.getOrDefault(raw)
+
+internal fun endingAt(seconds: Long): String =
+    campusTime(Instant.ofEpochSecond(seconds).toString())
+
+@Composable
+internal fun InlineActions(content: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        content()
+    }
+}

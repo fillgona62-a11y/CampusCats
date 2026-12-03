@@ -2,7 +2,6 @@
 import hashlib
 import json
 import re
-import sqlite3
 import threading
 import time
 from collections import Counter, OrderedDict, defaultdict
@@ -16,6 +15,7 @@ import clip_classifier
 import detector
 import face_match
 import identity
+from database import PostgresConnection, campus_day_expression, open_database as connect, reference_revision
 from face_match import automatic_match
 from media import Problem, canonical_photo, prepare, save_media, validate_boxes
 from vision import DEFAULT_MAX_DISTANCE, MODEL_VERSION, analyze_crop, assess_db_match, distance_to_similarity, pixel_box, rank_candidates
@@ -42,13 +42,6 @@ _DECISION_CACHE_LOCK = threading.Lock()
 _DECISION_CACHE = OrderedDict()
 _COMBINED_UNAVAILABLE = "联合辨认暂不可用，请稍后重试。"
 _COMBINED_RETRY_PHOTO = "暂时无法确认画面中的猫，请补拍清晰照片或调整框选。"
-
-
-def connect(path):
-    db = sqlite3.connect(path, timeout=10)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA foreign_keys=ON")
-    return db
 
 
 def migrate(db):
@@ -177,7 +170,7 @@ def save_favorite(db, uid, cid, saved):
     db.execute("BEGIN IMMEDIATE")
     if saved:
         one(db, "SELECT 1 FROM sightings WHERE cat_id=? AND status='confirmed' LIMIT 1", cid)
-        db.execute("INSERT OR IGNORE INTO cat_favorites(user_id,cat_id) VALUES(?,?)", (uid, cid))
+        db.execute("INSERT INTO cat_favorites(user_id,cat_id) VALUES(?,?) ON CONFLICT DO NOTHING", (uid, cid))
     else:
         db.execute("DELETE FROM cat_favorites WHERE user_id=? AND cat_id=?", (uid, cid))
     return {"saved": saved}
@@ -185,7 +178,7 @@ def save_favorite(db, uid, cid, saved):
 
 SIGHTING_QUERY = """
  SELECT s.id,s.box,s.analysis,s.status,s.cat_id,s.suggested_cat_id,c.name AS cat_name,
-        CASE WHEN a.sighting_id IS NOT NULL OR json_extract(s.analysis,'$.machine_linked')=1 THEN 'automatic'
+        CASE WHEN a.sighting_id IS NOT NULL OR CAST(json_extract(s.analysis,'$.machine_linked') AS TEXT)='1' THEN 'automatic'
              WHEN s.status='confirmed' THEN 'reviewed' END AS identity_source,
         f.id AS frame_id,f.observed_at,f.area,f.note,f.latitude,f.longitude,f.location_accuracy
  FROM sightings s JOIN frames f ON f.id=s.frame_id LEFT JOIN cats c ON c.id=s.cat_id
@@ -194,6 +187,8 @@ SIGHTING_QUERY = """
 
 
 def _ref_cache_key(db):
+    if isinstance(db, PostgresConnection):
+        return (db.cache_identity, reference_revision(db), MODEL_VERSION)
     db_list = db.execute("PRAGMA database_list").fetchone()
     db_file = db_list[2] if db_list else ""
     if not db_file:
@@ -214,18 +209,19 @@ def references(db):
             if cached is not None:
                 _REF_CACHE.move_to_end(cache_key)
                 return list(cached)
-    rows = db.execute("""
+    day = campus_day_expression(db, "f.observed_at")
+    rows = db.execute(f"""
         WITH reviewed AS (
-            SELECT s.id,s.cat_id,s.analysis,s.crop,s.box,f.image,date(f.observed_at,'+8 hours') AS day,
-                   ROW_NUMBER() OVER(PARTITION BY s.cat_id,date(f.observed_at,'+8 hours') ORDER BY s.id DESC) AS within_day
+            SELECT s.id,s.cat_id,s.analysis,s.crop,s.box,f.image,{day} AS day,
+                   ROW_NUMBER() OVER(PARTITION BY s.cat_id,{day} ORDER BY s.id DESC) AS within_day
             FROM sightings s JOIN frames f ON f.id=s.frame_id
             LEFT JOIN auto_identity a ON a.sighting_id=s.id
             WHERE s.status='confirmed' AND a.sighting_id IS NULL
-            AND json_extract(s.analysis,'$.usable')=1 AND json_extract(s.analysis,'$.version')=?
-            AND COALESCE(json_extract(s.analysis,'$.machine_linked'),0)=0
+            AND CAST(json_extract(s.analysis,'$.usable') AS TEXT)='1' AND json_extract(s.analysis,'$.version')=?
+            AND COALESCE(CAST(json_extract(s.analysis,'$.machine_linked') AS TEXT),'0')='0'
         ) SELECT id,cat_id,analysis,crop,box,image,day FROM (
             SELECT reviewed.*, ROW_NUMBER() OVER(PARTITION BY cat_id ORDER BY within_day,id DESC) AS n FROM reviewed
-        ) WHERE n<=12 ORDER BY cat_id,n
+        ) AS prioritized WHERE n<=12 ORDER BY cat_id,n
     """, (MODEL_VERSION,))
     parsed = [(r["cat_id"], dict(json.loads(r["analysis"]), _reference_id=r["id"],
                                  crop_file=r["crop"], frame=r["image"], box=tuple(json.loads(r["box"])), day=r["day"])) for r in rows]
@@ -758,7 +754,8 @@ def identify(db, body, media_dir=None, *, reviewer_uid=None):
     ):
         now = int(time.time())
         db.execute("DELETE FROM photo_reviews WHERE expires<=?", (now,))
-        db.execute("INSERT OR REPLACE INTO photo_reviews(user_id,digest,expires) VALUES(?,?,?)",
+        db.execute("""INSERT INTO photo_reviews(user_id,digest,expires) VALUES(?,?,?)
+                      ON CONFLICT(user_id,digest) DO UPDATE SET expires=excluded.expires""",
                    (reviewer_uid, _review_digest(body["photo"], boxes), now + 3600))
         db.commit()
         response["reviewed_for_sighting"] = True
@@ -833,15 +830,12 @@ def _recognize_upload(db, media_dir, uid, photo, boxes, area, targets, cloud_all
     return _identify_boxes(boxes, recognize, cloud_ready), before
 
 
-def upload(db, media_dir, uid, body):
-    import community
-
+def validate_upload(body):
     server_decision = "cloud_photo" in body
     cloud_allowed = body.get("cloud_photo") is True
     if server_decision and type(body["cloud_photo"]) is not bool:
         raise Problem("联合辨认授权选项无效。")
     publish_to_forum = server_decision or body.get("community") is True
-    confidence_config = community.calibration() if publish_to_forum and not server_decision else None
     key = field(body, "request_id", 80, required=True)
     if not re.fullmatch(r"[A-Za-z0-9_-]+", key):
         raise Problem("提交编号无效，请重试。")
@@ -892,6 +886,28 @@ def upload(db, media_dir, uid, body):
     if server_decision:
         fingerprint_fields.append({"cloud_photo": cloud_allowed})
     fingerprint = hashlib.sha256(json.dumps(fingerprint_fields, separators=(",", ":")).encode()).hexdigest()
+    return {
+        "request_id": key, "request_hash": fingerprint, "area": area, "note": note,
+        "latitude": lat, "longitude": lng, "location_accuracy": acc, "boxes": boxes,
+        "suggestions": suggestions, "selected": selected, "automatic": automatic,
+        "observed_at": observed, "server_decision": server_decision, "cloud_allowed": cloud_allowed,
+        "publish_to_forum": publish_to_forum,
+    }
+
+
+def upload(db, media_dir, uid, body):
+    import community
+
+    upload_data = validate_upload(body)
+    server_decision = upload_data["server_decision"]
+    cloud_allowed = upload_data["cloud_allowed"]
+    publish_to_forum = upload_data["publish_to_forum"]
+    confidence_config = community.calibration() if publish_to_forum and not server_decision else None
+    key, fingerprint = upload_data["request_id"], upload_data["request_hash"]
+    area, note = upload_data["area"], upload_data["note"]
+    lat, lng, acc = (upload_data[k] for k in ("latitude", "longitude", "location_accuracy"))
+    boxes, suggestions, selected = (upload_data[k] for k in ("boxes", "suggestions", "selected"))
+    automatic, observed = upload_data["automatic"], upload_data["observed_at"]
 
     def previous():
         row = db.execute("SELECT id,request_hash FROM frames WHERE user_id=? AND request_id=?", (uid, key)).fetchone()
@@ -951,8 +967,7 @@ def upload(db, media_dir, uid, body):
                     match = None
                 matches.append(match)
             proposed = Counter(match[0] for match in matches if match)
-            # Persist immutable content-addressed blobs before taking SQLite's global writer lock.
-            created = save_media(media_dir, media)
+            created = []
             try:
                 db.execute("BEGIN IMMEDIATE")
                 frame_id = previous()
@@ -961,10 +976,13 @@ def upload(db, media_dir, uid, body):
                         one(db, "SELECT 1 FROM sightings WHERE cat_id=? AND status='confirmed'",cat_id)
                     if db.execute("SELECT 1 FROM frames WHERE image=?", (filename,)).fetchone():
                         raise Problem("这张相同的照片已提交过，请使用本次目击的新照片。", 409)
+                    # Blob publication shares the writer lock with deletion and orphan cleanup.
+                    created = save_media(media_dir, media)
                     snapshot_current = server_decision and decision_snapshot == _ref_cache_key(db)
                     frame_id = db.execute("""
                         INSERT INTO frames(user_id,request_id,request_hash,image,area,note,observed_at,latitude,longitude,location_accuracy)
-                        VALUES(?,?,?,?,?,?,?,?,?,?)""", (uid, key, fingerprint, filename, area, note, observed or iso(), lat, lng, acc)).lastrowid
+                        VALUES(?,?,?,?,?,?,?,?,?,?) RETURNING id""",
+                                          (uid, key, fingerprint, filename, area, note, observed or iso(), lat, lng, acc)).fetchone()[0]
                     current_refs = set()
                     if proposed and ref_revision == revision(db):
                         current_refs = {ref["_reference_id"] for _, ref in references(db)}
@@ -986,19 +1004,20 @@ def upload(db, media_dir, uid, body):
                                 analysis["coat_hint"] = coat
                             if route == "existing":
                                 analysis["machine_linked"] = True
-                        record = db.execute("INSERT INTO sightings(frame_id,box,crop,analysis,suggested_cat_id) "
-                                            "VALUES(?,?,?,?,?)",(frame_id,json.dumps(box),crop,json.dumps(analysis),suggestion))
-                        db.execute("INSERT INTO thumbnails(sighting_id,image) VALUES(?,?)",(record.lastrowid,thumb))
+                        sighting_id = db.execute("INSERT INTO sightings(frame_id,box,crop,analysis,suggested_cat_id) "
+                                                 "VALUES(?,?,?,?,?) RETURNING id",
+                                                 (frame_id,json.dumps(box),crop,json.dumps(analysis),suggestion)).fetchone()[0]
+                        db.execute("INSERT INTO thumbnails(sighting_id,image) VALUES(?,?)",(sighting_id,thumb))
                         if server_decision:
                             if route == "existing":
                                 cat_id = int(choice)
-                                db.execute("UPDATE sightings SET status='confirmed',cat_id=? WHERE id=?", (cat_id, record.lastrowid))
-                                audit(db, uid, "identity", record.lastrowid, ["pending", None], ["confirmed", cat_id],
+                                db.execute("UPDATE sightings SET status='confirmed',cat_id=? WHERE id=?", (cat_id, sighting_id))
+                                audit(db, uid, "identity", sighting_id, ["pending", None], ["confirmed", cat_id],
                                       f"系统联合辨认归档（估计概率 {probabilities[choice]:.1%}）")
                             elif route == "new":
-                                community.create_cat(db, record.lastrowid, uid, "private_name", probabilities, estimate["calibrated"])
+                                community.create_cat(db, sighting_id, uid, "private_name", probabilities, estimate["calibrated"])
                             else:
-                                community.publish(db, record.lastrowid, uid, suggestion=suggestion,
+                                community.publish(db, sighting_id, uid, suggestion=suggestion,
                                                   probabilities=probabilities, calibrated=estimate["calibrated"])
                             continue
                         linked = False
@@ -1007,14 +1026,13 @@ def upload(db, media_dir, uid, body):
                             other_suggestions = suggestions[:index] + suggestions[index+1:]
                             if (suggestion in (None, cat_id) and proposed[cat_id] == 1 and cat_id not in other_suggestions
                                     and {first_reference, second_reference} <= current_refs):
-                                sighting_id = record.lastrowid
                                 db.execute("UPDATE sightings SET status='confirmed',cat_id=? WHERE id=?", (cat_id, sighting_id))
                                 db.execute("INSERT INTO auto_identity VALUES(?,?,?)",
                                            (sighting_id, first_reference, second_reference))
                                 audit(db, uid, "identity_auto", sighting_id, None, list(match), "两天人工参考照的脸部特征一致")
                                 linked = True
                         if publish_to_forum and not linked:
-                            community.publish(db, record.lastrowid, uid, analysis, references(db),
+                            community.publish(db, sighting_id, uid, analysis, references(db),
                                               confidence_config, automatic, suggestion)
                 db.commit()
             except BaseException:
@@ -1031,6 +1049,10 @@ def upload(db, media_dir, uid, body):
                             (media_dir / item).unlink(missing_ok=True)
                     db.commit()
                 raise
+    return upload_receipt(db, frame_id, publish_to_forum)
+
+
+def upload_receipt(db, frame_id, publish_to_forum=True):
     rows = db.execute(SIGHTING_QUERY + " WHERE f.id=? ORDER BY s.id", (frame_id,))
     reply = {"sightings": serialize(db, rows, private=True)}
     if publish_to_forum:
@@ -1042,6 +1064,8 @@ def upload(db, media_dir, uid, body):
 
 
 def revision(db):
+    if isinstance(db, PostgresConnection):
+        return reference_revision(db)
     return db.execute("SELECT COALESCE(MAX(id),0) FROM audit WHERE kind='identity'").fetchone()[0]
 
 
@@ -1086,9 +1110,9 @@ def review_identity(db, actor, sid, body):
             care_status = choice_field(body, "care_status", CARE_VALUES, "school")
             temperament = field(body, "temperament", 120)
             cat_id = db.execute(
-                "INSERT INTO cats(name,coat,sex,neutered,care_status,temperament) VALUES(?,?,?,?,?,?)",
+                "INSERT INTO cats(name,coat,sex,neutered,care_status,temperament) VALUES(?,?,?,?,?,?) RETURNING id",
                 (name, coat, sex, neutered, care_status, temperament),
-            ).lastrowid
+            ).fetchone()[0]
         elif action == "match":
             cat_id = one(db, "SELECT id FROM cats WHERE id=?", integer(body.get("cat_id")))["id"]
             if db.execute("SELECT 1 FROM sightings WHERE frame_id=? AND cat_id=?", (row["frame_id"],cat_id)).fetchone():
@@ -1217,17 +1241,17 @@ def merge_cats(db, actor, source_id, body):
     for alias_row in db.execute("SELECT name,submitter,status FROM aliases WHERE cat_id=?", (source_id,)).fetchall():
         if alias_row["name"].casefold() != dst["name"].casefold():
             db.execute(
-                "INSERT OR IGNORE INTO aliases(cat_id,name,submitter,status) VALUES(?,?,?,?)",
+                "INSERT INTO aliases(cat_id,name,submitter,status) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
                 (target_id, alias_row["name"], alias_row["submitter"], alias_row["status"]),
             )
     if src["name"].casefold() != dst["name"].casefold():
         db.execute(
-            "INSERT OR IGNORE INTO aliases(cat_id,name,submitter,status) VALUES(?,?,?,'approved')",
+            "INSERT INTO aliases(cat_id,name,submitter,status) VALUES(?,?,?,'approved') ON CONFLICT DO NOTHING",
             (target_id, src["name"], actor),
         )
     db.execute("DELETE FROM aliases WHERE cat_id=?", (source_id,))
     db.execute(
-        "INSERT OR IGNORE INTO cat_favorites(user_id,cat_id) SELECT user_id,? FROM cat_favorites WHERE cat_id=?",
+        "INSERT INTO cat_favorites(user_id,cat_id) SELECT user_id,? FROM cat_favorites WHERE cat_id=? ON CONFLICT DO NOTHING",
         (target_id, source_id),
     )
     db.execute("DELETE FROM cats WHERE id=?", (source_id,))
@@ -1247,7 +1271,7 @@ def known_areas(db):
             JOIN sightings s ON s.frame_id=f.id WHERE s.status='confirmed' GROUP BY f.area
             UNION ALL
             SELECT area, COUNT(*) AS cnt FROM spot_checks WHERE state='done' GROUP BY area
-        ) GROUP BY area ORDER BY SUM(cnt) DESC, area
+        ) AS observations GROUP BY area ORDER BY SUM(cnt) DESC, area
     """).fetchall()
     extras = []
     for row in observed:
@@ -1268,9 +1292,9 @@ def manage_areas(db, actor, body):
     name = area_field(body, "name", 60, required=True)
     db.execute("BEGIN IMMEDIATE")
     if action == "add":
-        db.execute("INSERT OR IGNORE INTO campus_areas(name) VALUES(?)", (name,))
+        db.execute("INSERT INTO campus_areas(name) VALUES(?) ON CONFLICT DO NOTHING", (name,))
     elif action == "remove":
-        db.execute("DELETE FROM campus_areas WHERE name=?", (name,))
+        db.execute("DELETE FROM campus_areas WHERE lower(name)=lower(?)", (name,))
     else:
         raise Problem("无效的区域管理操作。")
     audit(db, actor, "campus_area", 0, None, {"action": action, "name": name}, "维护校园标准区域")
@@ -1303,7 +1327,8 @@ def encounter_receipt(db, uid, frame_id):
     frame = one(db, "SELECT area,observed_at FROM frames WHERE id=? AND user_id=?", frame_id, uid)
     rows = db.execute("""
         SELECT s.id,s.status,s.cat_id,c.name AS cat_name,
-               a.sighting_id IS NOT NULL OR COALESCE(json_extract(s.analysis,'$.machine_linked'),0)=1 AS automatic,
+               CAST((a.sighting_id IS NOT NULL OR COALESCE(CAST(json_extract(s.analysis,'$.machine_linked') AS TEXT),'0')='1')
+                    AS INTEGER) AS automatic,
                CASE WHEN s.cat_id IS NOT NULL THEN (
                    SELECT COUNT(*) FROM sightings p JOIN frames f ON f.id=p.frame_id
                    WHERE p.cat_id=s.cat_id AND f.user_id=? AND (f.observed_at,p.id)<=(?,s.id)

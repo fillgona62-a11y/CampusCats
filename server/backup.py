@@ -10,6 +10,8 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 
 def backup(data, media, destination):
+    if os.getenv("CAMPUS_DATABASE_URL"):
+        raise ValueError("The active database is PostgreSQL. Use the PostgreSQL backup procedure.")
     source_path = Path(data).resolve() / "campus.sqlite3"
     media = Path(media or source_path.parent / "media").resolve()
     destination = Path(destination).resolve()

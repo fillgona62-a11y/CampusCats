@@ -18,7 +18,7 @@ def inspect_and_prune(data_dir, media_dir=None, *, apply=False, grace_seconds=DE
     data = Path(data_dir).resolve()
     media = Path(media_dir or data / "media").resolve()
     db_path = data / "campus.sqlite3"
-    if not db_path.is_file():
+    if not os.getenv("CAMPUS_DATABASE_URL") and not db_path.is_file():
         raise ValueError(f"Database not found: {db_path}")
 
     ts = int(time.time() if now is None else now)
@@ -59,7 +59,6 @@ def inspect_and_prune(data_dir, media_dir=None, *, apply=False, grace_seconds=DE
         if apply:
             db.execute("DELETE FROM sessions WHERE expires<=?", (ts,))
             db.execute("DELETE FROM throttle WHERE expires<=?", (ts,))
-            db.commit()
             for entry in orphan_files:
                 try:
                     size = entry.stat().st_size
@@ -68,6 +67,7 @@ def inspect_and_prune(data_dir, media_dir=None, *, apply=False, grace_seconds=DE
                     freed_bytes += size
                 except OSError:
                     pass
+            db.commit()
         else:
             freed_bytes = sum(entry.stat().st_size for entry in orphan_files if entry.exists())
 
@@ -93,7 +93,7 @@ def reindex_vision(data_dir, media_dir=None, *, apply=False):
     data = Path(data_dir).resolve()
     media = Path(media_dir or data / "media").resolve()
     db_path = data / "campus.sqlite3"
-    if not db_path.is_file():
+    if not os.getenv("CAMPUS_DATABASE_URL") and not db_path.is_file():
         raise ValueError(f"Database not found: {db_path}")
 
     scanned = 0

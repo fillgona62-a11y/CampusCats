@@ -1,0 +1,19 @@
+[Unit]
+Description=CampusCats Go API
+After=network-online.target postgresql.service campuscats-python.service
+Wants=network-online.target campuscats-python.service
+RequiresMountsFor=/srv/campuscats-media
+
+[Service]
+User=campuscats
+Group=campuscats
+WorkingDirectory=/srv/campuscats/current
+EnvironmentFile=/etc/campuscats.env
+ExecStart=/srv/campuscats/current/bin/campuscats
+TimeoutStopSec=100
+Restart=on-failure
+NoNewPrivileges=yes
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

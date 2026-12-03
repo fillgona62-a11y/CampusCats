@@ -1,0 +1,176 @@
+"""Exercise the public Go API against a fresh PostgreSQL database and Python vision."""
+
+import argparse
+import base64
+import io
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+from wsgiref.simple_server import WSGIRequestHandler, make_server
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "server"))
+from PIL import Image
+import catalog
+from app import LocalServer
+from vision_service import create_gateway_app
+
+
+class QuietHandler(WSGIRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+def request(origin, path, payload=None, cookie=""):
+    encoded = json.dumps(payload).encode() if payload is not None else None
+    headers = {"Content-Type": "application/json", "Cookie": cookie}
+    try:
+        response = urlopen(Request(origin + path, encoded, headers), timeout=20)
+    except HTTPError as error:
+        response = error
+    with response:
+        body = response.read()
+        if response.headers.get_content_type() == "application/json":
+            body = json.loads(body)
+        return response.status, body, response.headers
+
+
+def account(origin, username):
+    status, payload, headers = request(origin, "/api/register", {
+        "email": username + "@example.edu", "password": "test-password-123", "nickname": username,
+    })
+    assert status == 200, (status, payload)
+    return headers["Set-Cookie"].split(";", 1)[0], payload["user"]["id"]
+
+
+def photo(color):
+    output = io.BytesIO()
+    Image.new("RGB", (160, 160), color).save(output, "JPEG")
+    return "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode()
+
+
+def simulated_evidence(_db, _media_dir, _uid, _photo, boxes, area, _targets, consent):
+    new = .61 if consent and area == "自动新猫" else .60
+    options = [{"key": "new", "name": "新猫", "weight": new},
+               {"key": "unclear", "name": "证据不足", "weight": 1 - new}]
+    estimate = {"decision": "new" if new > .60 else "poll", "choice": "new" if new > .60 else None,
+                "calibrated": False, "choices": options}
+    return ([{"identity_estimate": estimate, "ai_profile": {"coat": "橘白"},
+              "record_status": {"status": "ambiguous"}} for _ in boxes], None)
+
+
+def exercise(go, python, path):
+    assert request(go, "/api/session")[1] == {"user": None}
+    cookie, uid = account(python, "first")
+    assert request(go, "/api/session", cookie=cookie)[1]["user"]["id"] == uid
+    second, uid2 = account(go, "second")
+    assert request(python, "/api/session", cookie=second)[1]["user"]["id"] == uid2
+
+    body = {"request_id": "retry-identical", "photo": photo("orange"), "area": "自动新猫",
+            "boxes": [[0, 0, 1, 1]], "note": "跨语言投稿", "automatic": True, "cloud_photo": True}
+    with ThreadPoolExecutor(max_workers=8) as workers:
+        published = list(workers.map(lambda _: request(go, "/api/sightings", body, cookie)[:2], range(8)))
+    assert all(status in (200, 503) for status, _ in published), published
+    # A bounded vision queue can tell concurrent clients to retry during bursts.
+    status, result, _ = request(go, "/api/sightings", body, cookie)
+    assert status == 200 and result["community"][0]["state"] == "private_name", result
+    sid = result["sightings"][0]["id"]
+    assert all(payload["sightings"][0]["id"] == sid for status, payload in published if status == 200)
+    assert request(go, "/api/sightings", dict(body, note="different"), cookie)[0] == 409
+    assert request(go, f"/api/community/{sid}/name", {"name": "抢先命名"}, second)[0] == 403
+    assert request(go, f"/api/community/{sid}/name", {"name": "琴园橘"}, cookie)[0] == 200
+    original = result["sightings"][0]["frame_url"]
+    assert request(go, original, cookie=cookie)[0] == 200
+    assert request(go, original, cookie=second)[0] == 404
+
+    body.update(request_id="poll-threshold", photo=photo("white"), area="联合识别门槛")
+    status, result, _ = request(go, "/api/sightings", body, cookie)
+    assert status == 200 and result["community"][0]["state"] == "poll", (status, result)
+    sid = result["sightings"][0]["id"]
+    assert request(go, f"/api/community/{sid}/vote", {"choice": "new"}, cookie)[0] == 200
+    assert request(go, f"/api/community/{sid}/vote", {"choice": "new"}, cookie)[0] == 409
+    assert request(go, f"/api/community/{sid}/vote", {"choice": "unclear"}, second)[0] == 200
+    with closing(catalog.connect(path)) as db, db:
+        db.execute("UPDATE community_topics SET closes=? WHERE sighting_id=?", (int(time.time()) - 1, sid))
+    assert request(go, "/api/community", cookie=cookie)[0] == 200
+    assert request(go, f"/api/community/{sid}/vote", {"choice": "new"}, second)[0] == 409
+    with closing(catalog.connect(path)) as db:
+        outcome = db.execute("SELECT result FROM community_topics WHERE sighting_id=?", (sid,)).fetchone()[0]
+        count = db.execute("SELECT COUNT(*) FROM frames").fetchone()[0]
+        notices = db.execute("SELECT COUNT(*) FROM community_notifications WHERE sighting_id=?", (sid,)).fetchone()[0]
+    assert (outcome, count, notices) == ("tie", 2, 1), (outcome, count, notices)
+
+    for route in ("/api/home", "/api/journal", f"/api/cats/{1}", "/api/map/sightings", "/api/areas"):
+        go_result = request(go, route, cookie=cookie)
+        python_result = request(python, route, cookie=cookie)
+        assert go_result[:2] == python_result[:2], (route, go_result[:2], python_result[:2])
+    assert request(go, "/internal/v1/receipt", {"_user_id": uid, "frame_id": 1})[0] == 404
+    print("Go/Python sessions, upload retries, private images, decisions, poll ties and public read parity passed.")
+    return cookie
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("go_binary", type=Path)
+    args = parser.parse_args()
+    if not os.environ.get("CAMPUS_TEST_DATABASE_URL"):
+        parser.error("Set CAMPUS_TEST_DATABASE_URL to a new, disposable PostgreSQL database.")
+    with tempfile.TemporaryDirectory() as temp:
+        os.environ.update(CAMPUS_DATABASE_URL=os.environ["CAMPUS_TEST_DATABASE_URL"], CAMPUS_DATA_DIR=temp,
+                          CAMPUS_VISION_KEY="local-fixture-only-0123456789-123456", CAMPUS_SECURE_COOKIE="0",
+                          CAMPUS_ACCEL_MEDIA="0", CAMPUS_DISABLE_DEFAULT_ADMIN="1", CAMPUS_TRUST_LOCAL_PROXY="1")
+        subprocess.run([sys.executable, "-B", str(ROOT / "server/migrate_postgres.py"), "--init"], check=True)
+        with closing(catalog.connect(Path(temp) / "campus.sqlite3")) as db:
+            for table in ("users", "frames"):
+                if db.execute(f"SELECT EXISTS(SELECT 1 FROM {table})").fetchone()[0]:
+                    parser.error("Use a disposable PostgreSQL database with no existing users or frames.")
+        with patch.object(catalog, "_recognize_upload", side_effect=simulated_evidence):
+            with make_server("127.0.0.1", 0, create_gateway_app(), LocalServer, QuietHandler) as service:
+                python = f"http://127.0.0.1:{service.server_port}"
+                thread = threading.Thread(target=service.serve_forever, daemon=True)
+                thread.start()
+                with socket.socket() as port:
+                    port.bind(("127.0.0.1", 0))
+                    bind = f"127.0.0.1:{port.getsockname()[1]}"
+                go = "http://" + bind
+                env = dict(os.environ, CAMPUS_GO_BIND=bind, CAMPUS_COMPAT_URL=python, CAMPUS_VISION_URL=python)
+                cmd = [str(args.go_binary.resolve())]
+                with subprocess.Popen(cmd, cwd=ROOT, env=env) as process:
+                    try:
+                        for _ in range(60):
+                            try:
+                                if request(go, "/healthz")[0] == 200:
+                                    break
+                            except URLError:
+                                pass
+                            if process.poll() is not None:
+                                raise RuntimeError("Go service exited on startup")
+                            time.sleep(.2)
+                        else:
+                            raise RuntimeError("Go health check never became ready")
+                        cookie = exercise(go, python, Path(temp) / "campus.sqlite3")
+                        service.shutdown()
+                        service.server_close()
+                        for route in ("/api/home", "/api/session", "/api/community"):
+                            assert request(go, route, cookie=cookie)[0] == 200
+                        status, _, _ = request(go, "/api/identify", {"photo": photo("orange")}, cookie)
+                        assert status == 503, status
+                        print("Core browsing, login session and votes remain available with the Python worker stopped.")
+                    finally:
+                        process.terminate()
+                        service.shutdown()
+
+
+if __name__ == "__main__":
+    main()

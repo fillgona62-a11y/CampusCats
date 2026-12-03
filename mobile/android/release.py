@@ -46,6 +46,7 @@ def main():
     parser.add_argument("--build-tools", type=Path, required=True)
     operation = parser.add_mutually_exclusive_group()
     operation.add_argument("--publish", type=Path, help="Promote a new signed APK and write its metadata.")
+    operation.add_argument("--verify-candidate", type=Path, help="Verify a signed upgrade APK without publishing.")
     operation.add_argument("--require-current", action="store_true", help="Require the manifest version to be published.")
     operation.add_argument("--tag", help="Require the published APK version to match this release tag.")
     args = parser.parse_args()
@@ -53,6 +54,12 @@ def main():
         published = describe(APK, args.build_tools)
         if METADATA.is_file() and json.loads(METADATA.read_text(encoding="utf-8")) != published:
             raise ValueError("Published APK and update metadata do not match.")
+        if args.verify_candidate is not None:
+            candidate = describe(args.verify_candidate, args.build_tools)
+            if candidate["version_code"] <= published["version_code"]:
+                raise ValueError("The candidate versionCode must be greater than the published version.")
+            print(f"Verified candidate Android {candidate['version_name']} ({candidate['version_code']}).")
+            return
         if args.publish is None:
             if not METADATA.is_file():
                 raise ValueError("Published update metadata is missing.")

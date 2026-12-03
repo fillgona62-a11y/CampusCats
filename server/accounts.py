@@ -5,12 +5,12 @@ import ipaddress
 import os
 import re
 import secrets
-import sqlite3
 import time
 from functools import lru_cache
 from http.cookies import CookieError, SimpleCookie
 
 from catalog import field
+from database import INTEGRITY_ERRORS
 from media import Problem
 
 
@@ -87,7 +87,7 @@ def throttle(db, bucket, count, window):
     db.execute("DELETE FROM throttle WHERE expires<=?", (now,))
     hits = db.execute("""
         INSERT INTO throttle(bucket,expires,hits) VALUES(?,?,1)
-        ON CONFLICT(bucket) DO UPDATE SET hits=hits+1 RETURNING hits
+        ON CONFLICT(bucket) DO UPDATE SET hits=throttle.hits+1 RETURNING hits
     """, (digest(bucket),now+window)).fetchone()[0]
     db.commit()
     if hits > count:
@@ -125,7 +125,7 @@ def ensure_admin(db):
         return
     nickname = (os.getenv("CAMPUS_ADMIN_NICKNAME") or "校园猫图鉴管理员").strip() or "校园猫图鉴管理员"
     recovery = (os.getenv("CAMPUS_ADMIN_RECOVERY") or "").strip() or secrets.token_urlsafe(18)
-    row = db.execute("SELECT id, role FROM users WHERE email=?", (email,)).fetchone()
+    row = db.execute("SELECT id, role FROM users WHERE lower(email)=?", (email,)).fetchone()
     if row is None:
         salt = secrets.token_bytes(16)
         cred = password_hash(password, salt)
@@ -157,12 +157,12 @@ def auth(db, path, body, env, secure, headers):
         salt = secrets.token_bytes(16)
         credential = password_hash(password,salt)
         try:
-            uid = db.execute("INSERT INTO users(email,nickname,salt,password_hash,recovery_hash) VALUES(?,?,?,?,?)",
-                             (email,nickname,salt,credential,digest(recovery_code))).lastrowid
-        except sqlite3.IntegrityError:
+            uid = db.execute("INSERT INTO users(email,nickname,salt,password_hash,recovery_hash) VALUES(?,?,?,?,?) RETURNING id",
+                             (email,nickname,salt,credential,digest(recovery_code))).fetchone()[0]
+        except INTEGRITY_ERRORS:
             raise Problem("这个邮箱已经注册。",409) from None
     else:
-        row = db.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+        row = db.execute("SELECT * FROM users WHERE lower(email)=?", (email,)).fetchone()
         recovery_code = None
         if path == "login":
             predicted = password_hash(password,row["salt"] if row else bytes(16))
@@ -172,7 +172,7 @@ def auth(db, path, body, env, secure, headers):
             supplied = field(body,"recovery_code",128,required=True)
             # Serialize rotation; only one request may successfully use a recovery code.
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+            row = db.execute("SELECT * FROM users WHERE lower(email)=?", (email,)).fetchone()
             if row is None or not hmac.compare_digest(row["recovery_hash"],digest(supplied)):
                 raise Problem("邮箱或恢复码不正确。",401)
             salt = secrets.token_bytes(16)
