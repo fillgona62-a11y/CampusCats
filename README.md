@@ -8,8 +8,8 @@
 
 ## 手机安装
 
-- **Android 8.0 及以上**可安装正式 APK。联网登录后可投稿，也可以先保存本机草稿。在「我的手记」可检查客户端更新。[官网下载正式 APK](https://thickearth.online/downloads/CampusCats-Android.apk) · [GitHub 下载正式 APK](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-Android.apk) · [正式版本信息](downloads/android-release.json)
-- **原生 Android 调试版**可与正式版并存。登录 GitHub，打开主分支最近一次成功的 Android APK 构建，在产物中下载 `CampusCats-Native-Debug`。[主分支构建与调试包](https://github.com/fillgona62-a11y/CampusCats/actions/workflows/build-apk.yml?query=branch%3Amain)
+- **Android 8.0 及以上**可安装正式版 0.6.8。联网登录后可投稿，也可以先保存本机草稿。在「我的手记」可检查客户端更新。[官网下载正式 APK](https://thickearth.online/downloads/CampusCats-Android.apk) · [GitHub 下载正式 APK](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-Android.apk) · [正式版本信息](downloads/android-release.json)
+- **原生 Android 调试版**可与正式版并存。登录 GitHub，打开对应分支最近一次成功的 Android APK 构建，在产物中下载 `CampusCats-Native-Debug`。[云端构建与调试包](https://github.com/fillgona62-a11y/CampusCats/actions/workflows/build-apk.yml)
 - **iPhone / iPad**可用 Safari 打开在线图鉴，点「分享」→「添加到主屏幕」，以后从桌面图标进入。[打开在线图鉴](https://thickearth.online/)
 - **iOS 开发者**可在 Mac 上解压工程，用 Xcode 打开 `CampusCats.xcodeproj`，在「Signing & Capabilities」选择开发团队后运行到真机。[下载 Xcode 工程 ZIP](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-iOS-Xcode.zip)
 
@@ -45,6 +45,8 @@ $env:CAMPUS_DATABASE_URL = 'postgresql://localhost/campuscats_dev'
 
 ## 识别与自动归档
 
+原生安卓版的「联合查图」在用户同意后比对本地视觉特征和云端结果。有效云端身份比对占 75%，本地线索占 25%。最高项属于新猫或已有档案且评分严格超过 60% 时，提交后由服务器自动处理。其余可受理的目击进入 24 小时社区投票。结果里的参考评分未经校准，品种推测也需另行核实。
+
 系统默认按框内毛色、明暗分布和局部二值纹理检索，最多展示三只候选猫并附上实际命中的历史参考照；画面过暗、过曝、模糊或主体像素不足时会提示补拍。
 
 服务端安装可选的 OpenCV 后，当新照片与同一档案**两个不同日期的人工核实照**在正脸局部特征（SIFT + RANSAC 几何一致性）上充分吻合时，会自动归档关联到该猫档案；其余目击保留待辨认。若人工参考照后续被重审撤回，依赖它的自动归档记录会自动退回待辨认队列：
@@ -68,6 +70,12 @@ python -m pip install "opencv-python-headless>=4.11,<5"
 项目原创代码和文档采用 MIT 许可证。第三方代码、模型和素材沿用各自的许可证与署名条款。[MIT 许可证](LICENSE) · [示例照片来源](web/assets/PHOTO-SOURCE.txt) · [OpenCV 许可证](web/assets/OpenCV-LICENSE.txt)
 
 ## 版本记录
+
+### 0.7.1 原生安卓候选版
+
+- 底栏直达各自首页，切页时保留正在编辑的拍照表单。照片默认随页面滚动，进入「框选猫咪」后再分框。
+- 双猫结果按编号展示对应裁图、判断和花色。可展开其他候选，读完结果后直接核对提交。
+- 猫猫助手发送入口随输入框显示，支持键盘发送。新版服务可分别检查对话模型和视觉模型的连接状态。
 
 ### 0.7.0 原生安卓调试版
 

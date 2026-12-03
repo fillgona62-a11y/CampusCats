@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import hmac
 import json
+import logging
 import mimetypes
 import os
 import re
@@ -20,6 +21,7 @@ from wsgiref.simple_server import WSGIServer, make_server
 
 import accounts
 import community
+import diagnostics
 import providers
 import surveys
 import agent
@@ -159,6 +161,14 @@ class App:
         headers = [("Cache-Control","no-store"),("X-Content-Type-Options","nosniff"),
                    ("Referrer-Policy","strict-origin-when-cross-origin")]
         provider_token = None
+        diagnostic_stage = {
+            "/api/agent/chat": "agent-chat",
+            "/api/agent/settings": "agent-settings",
+            "/api/identify": "identify",
+            "/api/sightings": "legacy-upload",
+        }.get(path) if method == "POST" else None
+        request_token = diagnostics.begin(env.get("HTTP_X_REQUEST_ID")) if diagnostic_stage else None
+        started = time.monotonic()
         status = 200
         try:
             if path.startswith(("/api/","/media/")):
@@ -204,6 +214,9 @@ class App:
         finally:
             if provider_token is not None:
                 providers.active.reset(provider_token)
+            if request_token is not None:
+                diagnostics.event(diagnostic_stage, f"http_{status}", started)
+                diagnostics.request_id.reset(request_token)
         if status == 304:
             headers += [("Content-Length", "0")]
             start_response(f"304 {HTTPStatus(304).phrase}", headers)
@@ -456,6 +469,7 @@ class LocalServer(ThreadingMixIn, WSGIServer):
 
 
 def main():
+    logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir",default=os.getenv("CAMPUS_DATA_DIR") or HERE.parent/"instance")
     parser.add_argument("--media-dir",default=os.getenv("CAMPUS_MEDIA_DIR"))

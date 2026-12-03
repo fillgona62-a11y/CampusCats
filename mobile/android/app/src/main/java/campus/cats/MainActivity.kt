@@ -3,6 +3,7 @@ package campus.cats
 import android.app.Application
 import android.graphics.Bitmap
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -18,9 +19,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.rememberScrollState
@@ -44,6 +47,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -67,6 +71,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
@@ -94,6 +99,7 @@ internal val Sand = Color(0xFFF0E5D4)
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         enableEdgeToEdge()
         setContent {
             MaterialTheme(
@@ -184,6 +190,7 @@ private val tabs = listOf(
     Tab("community", "社区", Icons.Outlined.Forum),
     Tab("me", "我的", Icons.Outlined.PersonOutline)
 )
+private val tabRoutes = tabs.map(Tab::route).toSet()
 
 private val labels = mapOf(
     "cat/{id}" to "猫咪档案", "login" to "账号", "drafts" to "本机草稿",
@@ -198,6 +205,10 @@ private fun CampusApp(vm: CampusViewModel = viewModel()) {
     val nav = rememberNavController()
     val entry by nav.currentBackStackEntryAsState()
     val current = entry?.destination?.route
+    val activeTab = nav.activeTab()
+    val density = LocalDensity.current
+    val keyboardCoversBottom = WindowInsets.ime.getBottom(density) > 0
+    val slideDistance = with(density) { 24.dp.roundToPx() }
     val snackbars = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val showMessage: (String) -> Unit = { message -> scope.launch { snackbars.showSnackbar(message) } }
@@ -216,7 +227,7 @@ private fun CampusApp(vm: CampusViewModel = viewModel()) {
                     Text(labels[current] ?: "琴园有猫", fontWeight = FontWeight.SemiBold)
                 },
                 navigationIcon = {
-                    if (current != null && tabs.none { it.route == current }) {
+                    if (current != null && current !in tabRoutes) {
                         IconButton(onClick = { nav.popBackStack() }) {
                             Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回")
                         }
@@ -226,14 +237,21 @@ private fun CampusApp(vm: CampusViewModel = viewModel()) {
             )
         },
         bottomBar = {
-            NavigationBar(containerColor = Paper) {
-                tabs.forEach { tab ->
-                    NavigationBarItem(
-                        selected = tab.route == current || (tab.route == "capture" && current == "draft/{id}"),
-                        onClick = { nav.open(tab.route) },
-                        icon = { Icon(tab.icon, contentDescription = null) },
-                        label = { Text(tab.label) }
-                    )
+            if (!keyboardCoversBottom) {
+                NavigationBar(containerColor = Paper) {
+                    tabs.forEach { tab ->
+                        NavigationBarItem(
+                            selected = tab.route == activeTab,
+                            onClick = { nav.open(tab.route) },
+                            icon = { Icon(tab.icon, contentDescription = null) },
+                            label = { Text(tab.label) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = Forest,
+                                selectedTextColor = Forest,
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                            )
+                        )
+                    }
                 }
             }
         }
@@ -241,15 +259,21 @@ private fun CampusApp(vm: CampusViewModel = viewModel()) {
         NavHost(
             navController = nav,
             startDestination = "home",
-            modifier = Modifier.fillMaxSize().padding(padding),
+            modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
             enterTransition = {
-                fadeIn(tween(180)) + slideIntoContainer(AnimatedContentTransitionScope.SlideDirection.Start, tween(235)) { it / 11 }
+                if (targetState.destination.route in tabRoutes) fadeIn(tween(140))
+                else fadeIn(tween(150)) + slideIntoContainer(
+                    AnimatedContentTransitionScope.SlideDirection.Start, tween(180)
+                ) { slideDistance }
             },
-            exitTransition = { fadeOut(tween(140)) },
+            exitTransition = { fadeOut(tween(100)) },
             popEnterTransition = {
-                fadeIn(tween(175)) + slideIntoContainer(AnimatedContentTransitionScope.SlideDirection.End, tween(210)) { it / 11 }
+                if (initialState.destination.route in tabRoutes) fadeIn(tween(140))
+                else fadeIn(tween(150)) + slideIntoContainer(
+                    AnimatedContentTransitionScope.SlideDirection.End, tween(180)
+                ) { slideDistance }
             },
-            popExitTransition = { fadeOut(tween(140)) }
+            popExitTransition = { fadeOut(tween(100)) }
         ) {
             composable("home") { HomeScreen(vm, nav) }
             composable("atlas") { AtlasScreen(vm, nav) }
@@ -276,14 +300,30 @@ private fun CampusApp(vm: CampusViewModel = viewModel()) {
     }
 }
 
+private fun NavHostController.activeTab(): String =
+    tabRoutes.firstOrNull { route ->
+        route != "home" && runCatching { getBackStackEntry(route) }.isSuccess
+    } ?: "home"
+
 internal fun NavHostController.open(route: String) {
     if (currentDestination?.route == route) return
+    if (route !in tabRoutes) {
+        navigate(route) { launchSingleTop = true }
+        return
+    }
+
+    // Save the root entry only, so returning to a tab cannot reopen a detail from it.
+    val active = activeTab()
+    if (currentDestination?.route != active) popBackStack(active, inclusive = false)
+    if (route == active) return
+    if (route == "home") {
+        popBackStack("home", inclusive = false, saveState = true)
+        return
+    }
     navigate(route) {
         launchSingleTop = true
-        if (tabs.any { it.route == route }) {
-            popUpTo("home") { saveState = true }
-            restoreState = true
-        }
+        popUpTo("home") { saveState = true }
+        restoreState = true
     }
 }
 

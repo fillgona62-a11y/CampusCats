@@ -5,10 +5,12 @@ import json
 import os
 import socket
 import ssl
+import time
 from contextvars import ContextVar
 from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
+import diagnostics
 from media import Problem
 
 active = ContextVar("campus_agent_provider", default=None)
@@ -117,6 +119,54 @@ def effective(db, uid, folder):
     return dict(pub, api_key=key, enabled=True, timeout=35, scope="personal" if row["owner"] else "shared")
 
 
+def _probe(config, payload, *, stage, allow_tool_call=False):
+    started = time.monotonic()
+    try:
+        message = completion(config, payload)["choices"][0]["message"]
+        if not message.get("content") and not (allow_tool_call and message.get("tool_calls")):
+            raise KeyError
+    except (OSError, ValueError, TypeError, AttributeError, IndexError, KeyError) as error:
+        diagnostics.event(stage, diagnostics.upstream_failure(error), started, config=config, model=payload["model"])
+        return str(error) if isinstance(error, ValueError) and str(error).startswith("服务商返回 HTTP ") else ""
+    diagnostics.event(stage, "ok", started, config=config, model=payload["model"])
+    return None
+
+
+def _test_provider(url, key, model, vision, protocol, target, owner):
+    config = {"base_url": url, "api_key": key, "timeout": 25, "scope": "personal" if owner else "shared"}
+    chat_tested = target != "vision"
+    vision_tested = target != "chat" and bool(vision)
+    if chat_tested:
+        from agent import TOOLS
+        payload = {"model": model, "messages": [{"role": "user", "content": "请回复 OK。"}]}
+        if protocol == "tools":
+            payload.update(tools=TOOLS, tool_choice="auto")
+        error = _probe(config, payload, stage="agent_probe_chat", allow_tool_call=True)
+        if error is not None:
+            raise Problem("对话模型连接测试失败。" + (error or "请核对 HTTPS 地址、模型名和服务商返回的格式。"), 422)
+
+    if vision_tested:
+        import base64
+        import io
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.new("RGB", (16, 16), "#d9822b").save(buf, format="JPEG", quality=80)
+        tiny_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        payload = {
+            "model": vision,
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": "请回复 OK。"},
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{tiny_b64}"}},
+            ]}],
+        }
+        error = _probe(config, payload, stage="agent_probe_vision")
+        if error is not None:
+            prefix = "对话模型已连通，但视觉模型测试失败。" if chat_tested else "视觉模型连接测试失败。"
+            raise Problem(prefix + (error or "请核对视觉模型名是否支持图片输入。"), 422)
+    return {"ok": True, "model": model, "vision_model": vision or None,
+            "chat_tested": chat_tested, "vision_tested": vision_tested}
+
+
 def configure(db, owner, body, folder):
     action = body.get("action")
     if action == "remove":
@@ -124,11 +174,16 @@ def configure(db, owner, body, folder):
         return {"ok":True}
     if action not in ("save", "test"):
         raise Problem("未知的配置操作。")
+    target = body.get("test_target", "") if action == "test" else ""
+    if target not in ("", "chat", "vision"):
+        raise Problem("未知的连接测试项目。")
     if action == "save":
         db.execute("BEGIN IMMEDIATE")
     url = base_url(text_field(body, "base_url", 400))
-    model = text_field(body, "chat_model", 160)
+    model = text_field(body, "chat_model", 160, target != "vision")
     vision = text_field(body, "vision_model", 160, False)
+    if target == "vision" and not vision:
+        raise Problem("请填写视觉模型名称。", 422)
     protocol = body.get("protocol", "tools")
     if protocol not in ("tools", "chat"):
         raise Problem("未知的接口类型。")
@@ -141,46 +196,7 @@ def configure(db, owner, body, folder):
             raise Problem("首次接入或更换地址时，请输入该服务的 API Key。")
         key = cipher(folder).decrypt(row["secret"]).decode()
     if action == "test":
-        from agent import TOOLS
-        payload = {"model":model, "messages":[{"role":"user","content":"请回复 OK。"}]}
-        if protocol == "tools":
-            payload.update(tools=TOOLS, tool_choice="auto")
-        try:
-            reply = completion({"base_url":url, "api_key":key, "timeout":25}, payload)
-            message = reply["choices"][0]["message"]
-            if not message.get("content") and not message.get("tool_calls"):
-                raise KeyError
-        except (OSError, ValueError, TypeError, AttributeError, IndexError, KeyError) as error:
-            detail = str(error) if isinstance(error, ValueError) and str(error).startswith("服务商返回 HTTP ") else "请核对 HTTPS 地址、模型名和服务商返回的格式。"
-            raise Problem("对话模型连接测试失败。" + detail, 422) from None
-        vision_tested = False
-        if vision:
-            import base64
-            import io
-            from PIL import Image
-            buf = io.BytesIO()
-            Image.new("RGB", (16, 16), "#d9822b").save(buf, format="JPEG", quality=80)
-            tiny_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-            v_payload = {
-                "model": vision,
-                "messages": [{
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": "请回复 OK。"},
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{tiny_b64}"}},
-                    ],
-                }],
-            }
-            try:
-                v_reply = completion({"base_url":url, "api_key":key, "timeout":25}, v_payload)
-                v_msg = v_reply["choices"][0]["message"]
-                if not v_msg.get("content"):
-                    raise KeyError
-                vision_tested = True
-            except (OSError, ValueError, TypeError, AttributeError, IndexError, KeyError) as error:
-                detail = str(error) if isinstance(error, ValueError) and str(error).startswith("服务商返回 HTTP ") else "请核对视觉模型名是否支持图片输入。"
-                raise Problem("对话模型已连通，但视觉模型测试失败。" + detail, 422) from None
-        return {"ok":True, "model":model, "vision_model":vision or None, "vision_tested":vision_tested}
+        return _test_provider(url, key, model, vision, protocol, target, owner)
     secret = cipher(folder, create=True).encrypt(key.encode())
     db.execute("""INSERT INTO agent_providers(owner,base_url,chat_model,vision_model,protocol,secret)
         VALUES(?,?,?,?,?,?) ON CONFLICT(owner) DO UPDATE SET base_url=excluded.base_url,

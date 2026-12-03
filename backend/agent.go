@@ -157,14 +157,23 @@ func (s *server) configureAgent(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		if action == "test" {
+			target := ""
+			if value, exists := body["test_target"]; exists {
+				var ok bool
+				target, ok = value.(string)
+				if !ok || (target != "" && target != "chat" && target != "vision") {
+					return problem(http.StatusBadRequest, "请选择对话或视觉连接测试。")
+				}
+			}
 			if err := s.throttle(r.Context(), "provider-test:"+strconv.FormatInt(account.ID, 10), 30, time.Hour); err != nil {
 				return err
 			}
 			return internalResult(w, r, "agent-test", struct {
 				agentProvider
-				Owner int64  `json:"owner"`
-				Key   string `json:"api_key"`
-			}{provider, owner, key})
+				Owner  int64  `json:"owner"`
+				Key    string `json:"api_key"`
+				Target string `json:"test_target,omitempty"`
+			}{provider, owner, key, target})
 		}
 		if err := s.saveProvider(r, owner, provider, key); err != nil {
 			return err

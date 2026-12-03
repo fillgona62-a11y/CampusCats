@@ -5,6 +5,7 @@ import hmac
 import json
 import logging
 import os
+import time
 from argparse import ArgumentParser
 from contextlib import closing
 from http import HTTPStatus
@@ -14,6 +15,7 @@ from wsgiref.simple_server import make_server
 
 import agent
 import catalog
+import diagnostics
 import providers
 from app import LocalServer, read_json
 from media import Problem, prepare
@@ -140,6 +142,8 @@ def create_app():
     def application(env, start_response):
         given = env.get("HTTP_AUTHORIZATION", "").encode("utf-8")
         status = 200
+        token = None
+        started = time.monotonic()
         try:
             if env.get("REMOTE_ADDR") not in {"127.0.0.1", "::1"} or not hmac.compare_digest(given, b"Bearer " + key):
                 raise Problem("记录不存在或已撤回。", 404)
@@ -147,6 +151,8 @@ def create_app():
             operation = path.removeprefix("/internal/v1/") if path.startswith("/internal/v1/") else ""
             if operation not in OPERATIONS:
                 raise Problem("记录不存在或已撤回。", 404)
+            if operation in IMAGE_OPERATIONS or operation == "agent-test":
+                token = diagnostics.begin(env.get("HTTP_X_REQUEST_ID"))
             if operation in COMPUTE_OPERATIONS:
                 if not compute_slots.acquire(blocking=False):
                     raise Problem("当前辨认请求较多，请稍后重试。", 503)
@@ -162,6 +168,10 @@ def create_app():
         except Exception as exc:
             LOG.error("Private vision request failed (%s)", type(exc).__name__)
             status, body = 500, '{"error":"视觉服务暂不可用，请稍后再试。"}'.encode()
+        finally:
+            if token is not None:
+                diagnostics.event(operation, f"http_{status}", started)
+                diagnostics.request_id.reset(token)
         start_response(f"{status} {HTTPStatus(status).phrase}", [
             ("Content-Type", "application/json; charset=utf-8"),
             ("Cache-Control", "no-store"), ("Content-Length", str(len(body))),
@@ -172,6 +182,7 @@ def create_app():
 
 
 def main():
+    logging.basicConfig(level=logging.INFO)
     parser = ArgumentParser(description="Run the private CampusCats vision worker on loopback.")
     parser.add_argument("--port", type=int, default=os.getenv("CAMPUS_VISION_DEV_PORT", "8765"))
     args = parser.parse_args()
