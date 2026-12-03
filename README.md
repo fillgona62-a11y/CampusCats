@@ -8,7 +8,7 @@
 
 ## 手机安装
 
-- **Android 8.0 及以上**可安装正式版 0.7.2。已安装正式版的用户可在「我的」检查更新。联网登录后可投稿，也可以先保存本机草稿。[官网下载正式 APK](https://thickearth.online/downloads/CampusCats-Android.apk) · [GitHub 下载正式 APK](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-Android.apk) · [正式版本信息](downloads/android-release.json)
+- **Android 8.0 及以上**可安装正式版 0.7.2。已安装正式版的用户可在「我的」检查更新。联网登录后可投稿，也可以先保存本机草稿。[官网下载正式 APK](https://thickearth.online/downloads/CampusCats-Android.apk) · [GitHub 发布页](https://github.com/fillgona62-a11y/CampusCats/releases) · [正式版本信息](downloads/android-release.json)
 - **原生 Android 调试版**可与正式版并存。登录 GitHub，打开对应分支最近一次成功的 Android APK 构建，在产物中下载 `CampusCats-Native-Debug`。[云端构建与调试包](https://github.com/fillgona62-a11y/CampusCats/actions/workflows/build-apk.yml)
 - **iPhone / iPad**可用 Safari 打开在线图鉴，点「分享」→「添加到主屏幕」，以后从桌面图标进入。[打开在线图鉴](https://thickearth.online/)
 - **iOS 开发者**可在 Mac 上解压工程，用 Xcode 打开 `CampusCats.xcodeproj`，在「Signing & Capabilities」选择开发团队后运行到真机。[下载 Xcode 工程 ZIP](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-iOS-Xcode.zip)
@@ -65,7 +65,7 @@ python -m pip install "opencv-python-headless>=4.11,<5"
 
 ## 自行构建与部署
 
-* **构建安卓安装包**使用 `mobile/android/` 下的 Gradle 工程，需 Android SDK 35 和 JDK 17。调试包可以与正式版并存。GitHub Actions 的 `unsigned` 模式生成待签名 APK，维护者可在本机使用原正式证书签名并核验升级版本。[构建与签名](deploy/native-migration.md#构建安卓安装包)
+* **构建安卓安装包**使用 `mobile/android/` 下的 Gradle 工程，需 Android SDK 35 和 JDK 17。调试包可以与正式版并存。GitHub Actions 的 `unsigned` 模式生成待签名 APK，维护者可在本机使用原正式证书签名并核验升级版本。[构建与签名](deploy/native-migration.md#构建安卓安装包) · [APK 发布与更新验收](deploy/native-migration.md#发布与验证安卓更新)
 
 * **构建 iOS 客户端**：工程源码位于 `mobile/ios/`，可在 `App.swift` 的 `schoolOrigin` 中预设学校 HTTPS 地址。
 
@@ -76,6 +76,10 @@ python -m pip install "opencv-python-headless>=4.11,<5"
 项目原创代码和文档采用 MIT 许可证。第三方代码、模型和素材沿用各自的许可证与署名条款。[MIT 许可证](LICENSE) · [示例照片来源](web/assets/PHOTO-SOURCE.txt) · [OpenCV 许可证](web/assets/OpenCV-LICENSE.txt)
 
 ## 版本记录
+
+### 安装包发布流程
+
+- 新正式 APK 随 GitHub Release 发布，Git 中只更新版本元数据。部署时从对应 Release 拉包并核验 SHA-256，官网下载和应用内更新继续使用原地址。
 
 ### 0.7.2 个人主页与邮箱验证
 

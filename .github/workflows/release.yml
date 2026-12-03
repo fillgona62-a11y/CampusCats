@@ -1,9 +1,15 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_call:
+    inputs:
+      prerelease:
+        required: true
+        type: boolean
+      prerelease_id:
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -13,22 +19,117 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - name: Verify Android release
-        env:
-          TAG_NAME: ${{ github.ref_name }}
-        run: |
-          BT=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
-          python3 mobile/android/release.py --build-tools "$BT" --tag "$TAG_NAME"
-      - name: Create GitHub Release
+      - uses: actions/download-artifact@v4
+        with:
+          name: CampusCats-Native-Signed
+          path: ${{ runner.temp }}/android-release
+      - name: Verify and publish the Android Release attachment
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ github.ref_name }}
+          SOURCE_SHA: ${{ github.sha }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          PRERELEASE_ID: ${{ inputs.prerelease_id }}
         run: |
-          assets=()
-          [ -f downloads/CampusCats-Android.apk ] && assets+=(downloads/CampusCats-Android.apk)
-          [ -f downloads/CampusCats-iOS-Xcode.zip ] && assets+=(downloads/CampusCats-iOS-Xcode.zip)
-          gh release create "$TAG_NAME" "${assets[@]}" --generate-notes --title "CampusCats $TAG_NAME"
+          set -euo pipefail
+          bt=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
+          assets="$RUNNER_TEMP/android-release"
+          apk="$assets/CampusCats-Android.apk"
+          manifest="$assets/android-release.json"
+          release_cli=(python3 mobile/android/release.py --build-tools "$bt" --candidate-manifest "$manifest")
+          version=$(sed -n 's/^campusVersionName=//p' mobile/android/gradle.properties)
+          tag="v$version"
+          args=()
+          if [[ "$PRERELEASE" == true ]]; then
+            tag="$tag-test.$PRERELEASE_ID"
+            args+=(--prerelease-tag "$tag")
+          elif [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error::Publish an official update from the main branch."
+            exit 1
+          fi
+          "${release_cli[@]}" --verify-candidate "$apk" "${args[@]}"
+          git check-ref-format "refs/tags/$tag"
+
+          # A retry may observe this exact metadata update already on main.
+          check_main() {
+            git fetch --no-tags origin refs/heads/main
+            remote_main=$(git rev-parse FETCH_HEAD)
+            if [[ "$remote_main" == "$SOURCE_SHA" ]]; then return; fi
+            if [[ "$(git rev-parse "$remote_main^")" == "$SOURCE_SHA" &&
+                  "$(git diff --name-only "$SOURCE_SHA" "$remote_main")" == downloads/android-release.json ]] &&
+               git show "$remote_main:downloads/android-release.json" | cmp -s - "$manifest"; then
+              return
+            fi
+            echo "::error::main moved since this APK was built. Rerun a release from the current main."
+            exit 1
+          }
+          if [[ "$PRERELEASE" != true ]]; then check_main; fi
+
+          check_tag() {
+            local ref="refs/tags/$tag" refs actual
+            refs=$(git ls-remote origin "$ref" "$ref^{}")
+            actual=$(awk -v ref="$ref" '$2 == ref { direct=$1 } $2 == ref "^{}" { peeled=$1 }
+              END { print peeled ? peeled : direct }' <<< "$refs")
+            if [[ "${1:-}" == published || -n "$actual" ]] && [[ "$actual" != "$SOURCE_SHA" ]]; then
+              echo "::error::Release tag already points at another commit."
+              exit 1
+            fi
+          }
+          check_tag
+          state_fields=isDraft,isPrerelease,targetCommitish,assets
+          if ! state=$(gh release view "$tag" --json "$state_fields"); then
+            opts=()
+            if [[ "$PRERELEASE" == true ]]; then opts+=(--prerelease); fi
+            gh release create "$tag" --target "$SOURCE_SHA" --draft --latest=false "${opts[@]}" \
+              --generate-notes --title "CampusCats $tag"
+            state=$(gh release view "$tag" --json "$state_fields")
+          fi
+          [[ "$(jq -r .isPrerelease <<< "$state")" == "$PRERELEASE" ]]
+          draft=$(jq -r .isDraft <<< "$state")
+          if [[ "$draft" == true && "$(jq -r .targetCommitish <<< "$state")" != "$SOURCE_SHA" ]]; then
+            echo "::error::Release draft belongs to another source commit."
+            exit 1
+          fi
+          verification=$(mktemp -d)
+          for attachment in CampusCats-Android.apk android-release.json; do
+            if ! jq -e --arg file "$attachment" '.assets | any(.name == $file)' <<< "$state" >/dev/null; then
+              if [[ "$draft" != true ]]; then
+                echo "::error::Published Release is missing $attachment."
+                exit 1
+              fi
+              gh release upload "$tag" "$assets/$attachment"
+            fi
+            gh release download "$tag" --pattern "$attachment" --dir "$verification"
+            if ! cmp -s "$assets/$attachment" "$verification/$attachment"; then
+              echo "::error::Existing $attachment differs. Release files will never be overwritten."
+              exit 1
+            fi
+          done
+          if [[ "$PRERELEASE" != true ]]; then check_main; fi
+          if [[ "$draft" == true ]]; then
+            gh release edit "$tag" --draft=false --latest=false
+          fi
+          check_tag published
+          if [[ "$PRERELEASE" == true ]]; then
+            echo "Published test Release $tag. Android update metadata is unchanged."
+            exit 0
+          fi
+
+          "${release_cli[@]}" --publish "$apk"
+          check_main
+          if [[ "$remote_main" == "$SOURCE_SHA" ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -- downloads/android-release.json
+            if ! git diff --cached --quiet; then
+              git commit -m "发布琴园有猫 Android $version 更新元数据"
+              git push origin HEAD:refs/heads/main
+            fi
+          fi
+          check_main
+          gh release edit "$tag" --latest

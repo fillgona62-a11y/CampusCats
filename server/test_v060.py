@@ -7,6 +7,7 @@
 """
 
 import base64
+import hashlib
 import io
 import json
 import os
@@ -393,22 +394,6 @@ class V060UpgradeTests(unittest.TestCase):
             })
             self.assertEqual(code, 401)
 
-            # The published APK and its metadata govern updates, even during builds.
-            v_code, v_res, _ = self._call(application, "/api/app/version")
-            self.assertEqual(v_code, 200)
-            published = json.loads((app_mod.DOWNLOADS / "android-release.json").read_text(encoding="utf-8"))
-            self.assertEqual(v_res["version_code"], published["version_code"])
-            self.assertEqual(v_res["version_name"], published["version_name"])
-            self.assertEqual(v_res["signer_sha256"], published["signer_sha256"])
-            self.assertTrue(v_res["apk_url"].endswith(published["apk_sha256"]))
-            staged = Path(tmp) / "downloads"
-            staged.mkdir()
-            (staged / "android-release.json").write_text(json.dumps(published), encoding="utf-8")
-            (staged / "CampusCats-Android.apk").write_bytes(b"wrong package")
-            with mock.patch.object(app_mod, "DOWNLOADS", staged):
-                unavailable, _, _ = self._call(application, "/api/app/version")
-                self.assertEqual(unavailable, 503)
-
         # When CAMPUS_ADMIN_EMAIL & CAMPUS_ADMIN_PASSWORD are provided via env, reviewer account is provisioned
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {
             "CAMPUS_ADMIN_EMAIL": "envadmin@sylu.edu.cn",
@@ -429,6 +414,32 @@ class V060UpgradeTests(unittest.TestCase):
             c_ag, ag_set, _ = self._call(application, "/api/agent/settings", cookie=cookie)
             self.assertEqual(c_ag, 200)
             self.assertIn("shared", ag_set)
+
+    def test_application_version_requires_a_matching_staged_apk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            application = app_mod.App(root / "data", root / "media")
+            staged = root / "downloads"
+            staged.mkdir()
+            apk = staged / "CampusCats-Android.apk"
+            content = b"test release package"
+            digest = hashlib.sha256(content).hexdigest()
+            signer = (SERVER_DIR / "android-release-signer.txt").read_text(encoding="ascii").strip()
+            manifest = dict(version_code=18, version_name="0.7.2", signer_sha256=signer, apk_sha256=digest)
+            (staged / "android-release.json").write_text(json.dumps(manifest), encoding="utf-8")
+            with mock.patch.object(app_mod, "DOWNLOADS", staged):
+                unavailable, _, _ = self._call(application, "/api/app/version")
+                self.assertEqual(unavailable, 503)
+                apk.write_bytes(content)
+                status, response, _ = self._call(application, "/api/app/version")
+                self.assertEqual(status, 200)
+                self.assertEqual(response, {
+                    "version_code": 18, "version_name": "0.7.2", "signer_sha256": signer,
+                    "apk_url": f"/downloads/CampusCats-Android.apk?sha256={digest}",
+                })
+                apk.write_bytes(b"wrong package")
+                unavailable, _, _ = self._call(application, "/api/app/version")
+                self.assertEqual(unavailable, 503)
 
     def test_dark_cat_not_falsely_rejected_by_tight_crop_and_single_yolo_pass(self):
         im = Image.new("RGB", (640, 480), (45, 45, 48))

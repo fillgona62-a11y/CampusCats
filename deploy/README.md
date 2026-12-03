@@ -35,11 +35,23 @@ curl --fail http://127.0.0.1:8766/healthz
 
 Go 的健康检查正常时返回 `{"ok":true}`。按 `nginx.conf.example` 配置域名、证书与媒体目录读取权限，再执行 `sudo nginx -t` 和 `sudo systemctl reload nginx`。在手机上用 HTTPS 验证游客浏览、登录、联合查图和图片访问。Python 内部服务仅监听业务机回环地址。
 
+## 准备官网下载包
+
+采用 GitHub Release 分发的版本，在切换 `current` 前，对待上线的发布目录运行以下命令。脚本按该目录的版本元数据选择对应 Release，下载 APK，校验 SHA-256 后才写入 `downloads/`。校验失败时保留当前站点，待下载问题处理后再切换。
+
+```bash
+python3 deploy/fetch-android-apk.py /srv/campuscats/releases/incoming
+```
+
+Nginx 和版本接口读取同一次部署的 `downloads/`。官网链接继续使用 `/downloads/CampusCats-Android.apk`。发布后从站点下载一次文件，对照 `/api/app/version` 返回的版本、签名指纹和下载地址中的 SHA-256。[发布与验证安卓更新](native-migration.md#发布与验证安卓更新)
+
+已有站点可继续分发当前已部署的 0.7.2。若要把 0.7.2 本身也迁到 Release，先在 `v0.7.2` 附上原始签名 APK，确保其 SHA-256 与该版本的元数据一致。
+
 ## 地图与双机部署
 
 Web 端高德 Key 在高德控制台绑定公网域名。按 `amap-nginx.conf.example` 配置 Nginx 私有代理文件，将安全密钥放在该文件中。安卓底图需要单独申请 Android Key，与正式包名和签名 SHA-1 绑定。[安卓签名与构建](native-migration.md#构建安卓安装包)
 
-使用第二台高带宽服务器时，把 Nginx、完整的 `web/` 和下载目录发布到入口机。将 `CAMPUS_GO_BIND` 指向业务机私网地址，用 `CAMPUS_TRUSTED_PROXIES` 填写入口机的私网 IP，并使业务端口仅入口机可达。图片目录可通过私网挂载给业务机写入，入口机读取。数据库和 Python 模型服务继续在业务机运行。务必按校园出口条件分别测量图片浏览和并发上传。
+使用第二台高带宽服务器时，把 Nginx、完整的 `web/` 和校验后的下载目录发布到入口机。入口机和业务机应使用同一份 APK 和版本元数据，再同步切换发布目录。将 `CAMPUS_GO_BIND` 指向业务机私网地址，用 `CAMPUS_TRUSTED_PROXIES` 填写入口机的私网 IP，并使业务端口仅入口机可达。图片目录可通过私网挂载给业务机写入，入口机读取。数据库和 Python 模型服务继续在业务机运行。务必按校园出口条件分别测量图片浏览和并发上传。
 
 ## 维护者与备份
 

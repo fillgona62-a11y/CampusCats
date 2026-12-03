@@ -43,9 +43,11 @@ server {
         try_files $uri =404;
     }
     location /downloads/ {
+        # Populate the inactive release directory with deploy/fetch-android-apk.py before switching current.
         alias /srv/campuscats/current/downloads/;
         types {
             application/vnd.android.package-archive apk;
+            application/json json;
             application/zip zip;
         }
         default_type application/octet-stream;
