@@ -8,7 +8,7 @@
 
 ## 手机安装
 
-- **Android 8.0 及以上**可安装正式版 0.7.1。已安装正式版的用户可在「我的」检查更新。联网登录后可投稿，也可以先保存本机草稿。[官网下载正式 APK](https://thickearth.online/downloads/CampusCats-Android.apk) · [GitHub 下载正式 APK](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-Android.apk) · [正式版本信息](downloads/android-release.json)
+- **Android 8.0 及以上**可安装正式版 0.7.2。已安装正式版的用户可在「我的」检查更新。联网登录后可投稿，也可以先保存本机草稿。[官网下载正式 APK](https://thickearth.online/downloads/CampusCats-Android.apk) · [GitHub 下载正式 APK](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-Android.apk) · [正式版本信息](downloads/android-release.json)
 - **原生 Android 调试版**可与正式版并存。登录 GitHub，打开对应分支最近一次成功的 Android APK 构建，在产物中下载 `CampusCats-Native-Debug`。[云端构建与调试包](https://github.com/fillgona62-a11y/CampusCats/actions/workflows/build-apk.yml)
 - **iPhone / iPad**可用 Safari 打开在线图鉴，点「分享」→「添加到主屏幕」，以后从桌面图标进入。[打开在线图鉴](https://thickearth.online/)
 - **iOS 开发者**可在 Mac 上解压工程，用 Xcode 打开 `CampusCats.xcodeproj`，在「Signing & Capabilities」选择开发团队后运行到真机。[下载 Xcode 工程 ZIP](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-iOS-Xcode.zip)
@@ -77,10 +77,10 @@ python -m pip install "opencv-python-headless>=4.11,<5"
 
 ## 版本记录
 
-### 0.7.2 个人主页与邮箱验证（候选源码）
+### 0.7.2 个人主页与邮箱验证
 
 - 增加个人主页、18 款预设头像、自选图片裁剪、徽章墙和登录后可查看的分享链接。
-- 注册时新增邮箱验证码。该更新包含源码与数据库建表脚本，官网安装包仍对应上方显示的正式版本。
+- 注册时新增邮箱验证码。正式安卓包沿用原签名，可从应用内检查更新后覆盖安装。
 
 ### 0.7.1 原生安卓正式版
 
