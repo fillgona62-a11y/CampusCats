@@ -1,0 +1,20 @@
+[Unit]
+Description=CampusCats private Python vision and compatible API
+After=network-online.target postgresql.service
+Wants=network-online.target
+RequiresMountsFor=/srv/campuscats-media
+
+[Service]
+User=campuscats
+Group=campuscats
+WorkingDirectory=/srv/campuscats/current
+StateDirectory=campuscats
+EnvironmentFile=/etc/campuscats.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/srv/campuscats/vision-venv/bin/gunicorn --chdir server --workers 1 --threads 8 --keep-alive 5 --timeout 90 --bind 127.0.0.1:8765 vision_service:create_gateway_app()
+Restart=on-failure
+NoNewPrivileges=yes
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

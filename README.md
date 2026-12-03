@@ -4,6 +4,8 @@
 
 [打开校园猫图鉴](https://thickearth.online/) · [手机安装](#手机安装) · [本地启动](#本地启动)
 
+开发者可通过 [原生安卓与 PostgreSQL 迁移指南](deploy/native-migration.md) 构建候选版，或在独立数据库中验证 Go 服务和旧版客户端的兼容性。
+
 ## 手机安装
 
 - **Android 8.0 及以上**可下载并安装 APK。安装后默认连接校园图鉴。联网登录后可投稿，也可以先保存本机草稿。在「我的手记」可检查客户端更新。[官网下载 APK](https://thickearth.online/downloads/CampusCats-Android.apk) · [GitHub 下载 APK](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-Android.apk)

@@ -1,0 +1,13 @@
+[Unit]
+Description=Settle expired Campus Cats identity polls in PostgreSQL
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=campuscats
+Group=campuscats
+WorkingDirectory=/srv/campuscats/current
+EnvironmentFile=/etc/campuscats.env
+ExecStart=/srv/campuscats/current/bin/campuscats settle
+NoNewPrivileges=yes
+UMask=0027

@@ -58,9 +58,9 @@ def start(db, uid, body):
         return {"id":existing["id"]}
     if db.execute("SELECT 1 FROM spot_checks WHERE user_id=? AND state='active'", (uid,)).fetchone():
         raise Problem("已有一次进行中的观察，请刷新页面继续。",409)
-    visit = db.execute("INSERT INTO spot_checks(user_id,request_id,area,started,state) VALUES(?,?,?,?,'active')",
-                       (uid,key,area,int(time.time())))
-    return {"id":visit.lastrowid}
+    visit = db.execute("INSERT INTO spot_checks(user_id,request_id,area,started,state) VALUES(?,?,?,?,'active') RETURNING id",
+                       (uid,key,area,int(time.time()))).fetchone()
+    return {"id":visit[0]}
 
 
 def update(db, uid, sid, action, body):

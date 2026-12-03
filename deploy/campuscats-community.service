@@ -6,6 +6,7 @@ After=campuscats.service
 Type=oneshot
 User=campuscats
 WorkingDirectory=/srv/campuscats/current
+EnvironmentFile=-/etc/campuscats.env
 ExecStart=/srv/campuscats/vision-venv/bin/python -B server/maintenance.py --data-dir /var/lib/campuscats --settle-community --apply
 NoNewPrivileges=yes
 UMask=0027

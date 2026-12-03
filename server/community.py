@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from catalog import audit, field, one
+from database import DataIntegrityError, PostgresConnection, clock_seconds
 from media import Problem
 from vision import DEFAULT_MAX_DISTANCE, MODEL_VERSION, rank_candidates
 
@@ -90,13 +91,14 @@ def publish(db, sid, uid, analysis=None, refs=(), config=None, allow_auto=False,
         options.append(str(suggestion))
     db.execute("""INSERT INTO community_topics(sighting_id,state,closes,options,distribution,calibrated)
                   VALUES(?,'poll',?,?,?,?)""",
-               (sid, int(time.time()) + POLL_SECONDS, json.dumps(options), json.dumps(probabilities), int(calibrated)))
+               (sid, clock_seconds(db) + POLL_SECONDS, json.dumps(options), json.dumps(probabilities), int(calibrated)))
 
 
 def create_cat(db, sid, actor, state, estimates=None, calibrated=False):
     shot = one(db, "SELECT analysis FROM sightings WHERE id=?", sid)
     coat = json.loads(shot["analysis"]).get("coat_hint", "")[:80]
-    cat = db.execute("INSERT INTO cats(name,coat) VALUES(?,?)", (f"待命名猫 #{sid}", coat)).lastrowid
+    cat = db.execute("INSERT INTO cats(name,coat) VALUES(?,?) RETURNING id",
+                     (f"待命名猫 #{sid}", coat)).fetchone()[0]
     db.execute("UPDATE sightings SET status='confirmed',cat_id=? WHERE id=?", (cat, sid))
     if state == "private_name":
         db.execute("""INSERT INTO community_topics(sighting_id,state,cat_id,options,distribution,calibrated,result)
@@ -108,16 +110,18 @@ def create_cat(db, sid, actor, state, estimates=None, calibrated=False):
 
 
 def close_due(db):
-    now = int(time.time())
+    now = clock_seconds(db)
     if not db.execute("SELECT 1 FROM community_topics WHERE state='poll' AND closes<=? LIMIT 1", (now,)).fetchone():
         return
     with db:
         db.execute("BEGIN IMMEDIATE")
+        now = clock_seconds(db)
+        lock = " FOR UPDATE OF t" if isinstance(db, PostgresConnection) else ""
         due = db.execute("""
             SELECT t.sighting_id,f.user_id,s.frame_id FROM community_topics t
             JOIN sightings s ON s.id=t.sighting_id JOIN frames f ON f.id=s.frame_id
             WHERE t.state='poll' AND t.closes<=? ORDER BY t.closes,t.sighting_id
-        """, (now,)).fetchall()
+        """ + lock, (now,)).fetchall()
         for topic in due:
             settle_topic(db, topic, now)
 
@@ -158,15 +162,21 @@ def settle_topic(db, topic, now):
 def cast(db, sid, uid, choice):
     close_due(db)
     db.execute("BEGIN IMMEDIATE")
-    topic = one(db, "SELECT * FROM community_topics WHERE sighting_id=?", sid)
-    if topic["state"] != "poll" or int(time.time()) >= topic["closes"]:
+    lock = " FOR UPDATE" if isinstance(db, PostgresConnection) else ""
+    topic = one(db, "SELECT * FROM community_topics WHERE sighting_id=?" + lock, sid)
+    if topic["state"] != "poll" or topic["closes"] is None or clock_seconds(db) >= topic["closes"]:
         raise Problem("投票已截止。", 409)
     if choice not in (NEW, UNCLEAR) and (choice not in json.loads(topic["options"]) or not db.execute(
             "SELECT 1 FROM sightings WHERE cat_id=? AND status='confirmed'", (choice,)).fetchone()):
         raise Problem("投票选项无效。")
     if db.execute("SELECT 1 FROM community_votes WHERE sighting_id=? AND user_id=?", (sid, uid)).fetchone():
         raise Problem("这个账号已经为本条目击投过票。", 409)
-    db.execute("INSERT INTO community_votes(sighting_id,user_id,choice) VALUES(?,?,?)", (sid, uid, choice))
+    try:
+        db.execute("INSERT INTO community_votes(sighting_id,user_id,choice) VALUES(?,?,?)", (sid, uid, choice))
+    except DataIntegrityError as error:
+        if error.args == ("campus_vote_open",):
+            raise Problem("投票已截止。", 409) from None
+        raise
     return {"ok": True}
 
 
@@ -176,10 +186,11 @@ def claim(db, sid, uid, body):
         raise Problem("猫名含不可见字符。")
     close_due(db)
     db.execute("BEGIN IMMEDIATE")
+    lock = " FOR UPDATE OF t" if isinstance(db, PostgresConnection) else ""
     topic = one(db, """
         SELECT t.*,f.user_id FROM community_topics t JOIN sightings s ON s.id=t.sighting_id
         JOIN frames f ON f.id=s.frame_id WHERE t.sighting_id=? AND s.cat_id=t.cat_id
-    """, sid)
+    """ + lock, sid)
     if topic["state"] not in ("private_name", "public_name"):
         raise Problem("命名已经结束。", 409)
     if topic["state"] == "private_name" and topic["user_id"] != uid:
@@ -192,7 +203,8 @@ def claim(db, sid, uid, body):
 
 def badges(db, uid):
     found, named = db.execute("""
-        SELECT coalesce(sum(f.user_id=? AND t.result='new'),0),coalesce(sum(t.named_by=?),0)
+        SELECT count(CASE WHEN f.user_id=? AND t.result='new' THEN 1 END),
+               count(CASE WHEN t.named_by=? THEN 1 END)
         FROM community_topics t JOIN sightings s ON s.id=t.sighting_id
         JOIN frames f ON f.id=s.frame_id WHERE s.status='confirmed' AND s.cat_id=t.cat_id
     """, (uid, uid)).fetchone()

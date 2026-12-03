@@ -7,7 +7,7 @@ import mimetypes
 import os
 import re
 import secrets
-import sqlite3
+import sys
 import time
 import traceback
 from contextlib import closing
@@ -27,6 +27,7 @@ from catalog import (SIGHTING_QUERY, audit, catalog, connect, detect_photo, enco
                      known_areas, manage_areas, merge_cats, migrate, one, personal_album, reunions,
                      review_breed, review_identity, revision, save_favorite, serialize, similar_pending, stats,
                      update_cat_profile, upload)
+from database import INTEGRITY_ERRORS, PostgresConnection, reference_revision
 from media import Problem
 
 HERE = Path(__file__).resolve().parent
@@ -94,7 +95,7 @@ def aliases(db, uid, cid, body):
         raise Problem("这个名字已是档案名称。",409)
     try:
         db.execute("INSERT INTO aliases(cat_id,name,submitter) VALUES(?,?,?)",(cid,name,uid))
-    except sqlite3.IntegrityError:
+    except INTEGRITY_ERRORS:
         raise Problem("这个别名已经提交过。",409) from None
     return {"ok":True}
 
@@ -145,8 +146,12 @@ class App:
         self.data.mkdir(parents=True,exist_ok=True)
         self.media.mkdir(parents=True,exist_ok=True)
         with closing(connect(self.db_path)) as db, db:
-            db.executescript((HERE/"schema.sql").read_text(encoding="utf-8"))
-            migrate(db)
+            if isinstance(db, PostgresConnection):
+                reference_revision(db)
+                db.execute("BEGIN IMMEDIATE")
+            else:
+                db.executescript((HERE/"schema.sql").read_text(encoding="utf-8"))
+                migrate(db)
             accounts.ensure_admin(db)
 
     def __call__(self, env, start_response):
@@ -189,8 +194,10 @@ class App:
             body,mime = json.dumps({"error":str(error) if isinstance(error,Problem) else "数字过大。"},
                                    ensure_ascii=False).encode(),"application/json; charset=utf-8"
             headers = [h for h in headers if h[0] != "Set-Cookie"]
-        except Exception:
-            traceback.print_exc()
+        except Exception as error:
+            # Log the stack with no query data or upstream payload.
+            traceback.print_tb(error.__traceback__)
+            print(type(error).__name__, file=sys.stderr)
             status = 500
             body,mime = '{"error":"服务器处理失败，请稍后再试。"}'.encode(),"application/json; charset=utf-8"
             headers = [h for h in headers if h[0] != "Set-Cookie"]
@@ -461,7 +468,7 @@ def main():
     app = App(options.data_dir,options.media_dir,options.accel_media,options.secure_cookie)
     if options.promote:
         with closing(connect(app.db_path)) as db, db:
-            result = db.execute("UPDATE users SET role='reviewer' WHERE email=?",(options.promote.strip().lower(),))
+            result = db.execute("UPDATE users SET role='reviewer' WHERE lower(email)=?",(options.promote.strip().lower(),))
             if result.rowcount != 1:
                 parser.error("Register the account before granting review access")
         print("Reviewer access granted.")
