@@ -66,6 +66,7 @@ func isolatedDatabase(t *testing.T) *pgxpool.Pool {
 func TestGoBusinessCompatibility(t *testing.T) {
 	db := isolatedDatabase(t)
 	ctx := context.Background()
+	t.Setenv("CAMPUS_REGISTRATION_CODE_KEY", "go-test-only-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	s := &server{db: db, mediaDir: t.TempDir()}
 	mux := s.routes()
 
@@ -90,7 +91,13 @@ func TestGoBusinessCompatibility(t *testing.T) {
 	}
 	register := func(email string) (*http.Cookie, int64) {
 		t.Helper()
-		response := call("POST", "/api/register", fmt.Sprintf(`{"email":%q,"nickname":"卷卷","password":"校园密码1234"}`, email), nil)
+		const code = "132946"
+		id := profileID()
+		if _, err := db.Exec(ctx, "INSERT INTO registration_codes(email,code_digest,expires_at,request_id) VALUES($1,$2,"+epochSeconds+"+600,$3)",
+			email, registrationDigest(registrationKey(), email, id, code), id); err != nil {
+			t.Fatal(err)
+		}
+		response := call("POST", "/api/register", fmt.Sprintf(`{"email":%q,"nickname":"卷卷","password":"校园密码1234","verification_code":%q}`, email, code), nil)
 		body := check(response, 200)
 		var result struct {
 			User     user   `json:"user"`

@@ -7,8 +7,9 @@ import { agentSettings } from './agent-settings.js';
 import { surveyPage } from './surveys.js';
 import { reviewPage, bindBreed } from './review.js';
 import { campusMapPage } from './campus-map.js';
-import { badgeList, communityPage } from './community.js';
+import { communityPage } from './community.js';
 import { diaryPage, feedPage } from './journal.js';
+import { bindProfile, ownProfile, sharedProfile, unavailableProfile, validProfileToken } from './profile.js';
 const installedAndroid = location.pathname === '/_app/index.html';
 const main = document.getElementById('content');
 let serial = 0, clean = null, session = null, recoveryCode = '', lastFilter = '', filterArea = '', filterTag = '';
@@ -247,7 +248,7 @@ function catPage({ cat, sightings }, allCats = []) {
     });
 }
 function auth(mode, requested = 'me') {
-    const target = /^(home|atlas(?:\/favorites)?|map|agent-settings|capture(?:\/\d{1,16})?|record\/\d{1,18}|journal\/\d{1,18}(?:\/\d{1,18})?|community(?:\/\d{1,5})?|me|review|album|surveys|cat\/\d{1,18}|encounter\/\d{1,18}(?:\/\d{1,18})?)$/.test(requested) ? requested : 'me';
+    const target = /^(home|atlas(?:\/favorites)?|map|agent-settings|capture(?:\/\d{1,16})?|record\/\d{1,18}|journal\/\d{1,18}(?:\/\d{1,18})?|community(?:\/\d{1,5})?|me|review|album|surveys|cat\/\d{1,18}|encounter\/\d{1,18}(?:\/\d{1,18})?|profile\/[a-f0-9]{32})$/.test(requested) ? requested : 'me';
     const create = mode === 'register', recover = mode === 'recover';
     const title = recover ? '找回密码' : create ? '创建观察账号' : '登录琴园有猫';
     const [page, id] = target.split('/');
@@ -264,19 +265,55 @@ function auth(mode, requested = 'me') {
     chrome(mode, target);
     main.innerHTML = `<div class="tiny">${backLink}${head(title, create ? '注册后可以提交目击，收集自己的重遇卡片。' : '')}<form class="surface" id="auth">${recover ? '' : `<div class="seg"><a class="${!create ? 'active' : ''}" href="#login/${target}">登录</a><a class="${create ? 'active' : ''}" href="#register/${target}">注册</a></div>`}
  <label class="field"><span>邮箱</span><input name="email" required type="email" autocomplete="email" maxlength="254"></label>
- ${create ? '<label class="field"><span>昵称</span><input name="nickname" required maxlength="32" autocomplete="nickname"></label>' : ''}
+ ${create ? '<div class="account-code"><label class="field"><span>邮箱验证码</span><input name="verification_code" required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"></label><button class="btn light" type="button" id="send-register-code">发送验证码</button></div><p class="hint" id="register-code-status" aria-live="polite"></p><label class="field"><span>昵称</span><input name="nickname" required maxlength="32" autocomplete="nickname"></label>' : ''}
  ${recover ? '<label class="field"><span>账号恢复码</span><input name="recovery_code" required autocomplete="off"></label>' : ''}
  <label class="field"><span>${recover ? '新密码' : '密码'}</span><input name="password" required ${mode === 'login' ? '' : 'minlength="8"'} type="password" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" maxlength="128">${mode === 'login' ? '' : '<small>至少 8 个字符。</small>'}</label><p class="form-error" role="alert"></p><div class="actions"><button type="submit" class="btn">${recover ? '重设密码' : create ? '注册并登录' : '登录'}</button>${mode === 'login' ? `<a class="link" href="#recover/${target}">忘记密码</a>` : ''}</div></form></div>`;
     const form = main.querySelector('form');
+    if (create) {
+        const control = form.querySelector('#send-register-code');
+        const note = form.querySelector('#register-code-status');
+        const email = form.elements.email;
+        let timer, deadline = 0, sending = false;
+        function updateSend() {
+            const seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+            control.disabled = sending || seconds > 0;
+            control.textContent = seconds ? `重新发送（${seconds} 秒）` : '发送验证码';
+            if (seconds === 0) clearInterval(timer);
+        }
+        control.onclick = async () => {
+            if (!email.reportValidity() || sending || deadline > Date.now()) return;
+            const address = email.value.trim();
+            form.querySelector('.form-error').textContent = '';
+            sending = true;
+            updateSend();
+            try {
+                await api('/register/code', { email: address });
+                if (!form.isConnected) return;
+                deadline = Date.now() + 60_000;
+                note.textContent = '已受理。请查收验证码，也可以检查垃圾邮件。';
+                clearInterval(timer);
+                timer = setInterval(updateSend, 250);
+                if (email.value.trim() === address) form.elements.verification_code.focus();
+            } catch (error) {
+                note.textContent = error.message;
+            } finally {
+                sending = false;
+                updateSend();
+            }
+        };
+        email.addEventListener('input', () => { form.elements.verification_code.value = ''; });
+        clean = () => clearInterval(timer);
+    }
     form.onsubmit = e => {
         e.preventDefault();
-        busy(form.querySelector('button'), async () => {
+        busy(form.querySelector('[type=submit]'), async () => {
             const reply = await api('/' + mode, formValues(form));
             resetAgent();
             session = reply.user;
             recoveryCode = reply.recovery_code || '';
             chrome(mode, target);
             if (recoveryCode) {
+                clean?.();
                 main.innerHTML = `<div class="tiny">${head('保存账号恢复码', '忘记密码时，可以用邮箱和恢复码重设密码。')}<section class="surface"><code style="user-select:all;overflow-wrap:anywhere">${esc(recoveryCode)}</code><p>请把这串字符保存到私人密码管理器。这一页关闭后将无法再次查看。</p>${btn('#' + target, '已保存，继续', 'arrow')}</section></div>`;
                 recoveryCode = '';
             }
@@ -340,21 +377,22 @@ function me(data) {
     const { user, sightings, reunions } = data;
     const inbox = Number(data.community_inbox) || 0;
     const messages = data.community_notifications || [];
-    main.innerHTML = `<div class="narrow">${back('#home', '返回首页')}${head('我的手记', `${user.nickname} · ${user.email}`, `<button class="btn light" id="logout">退出登录</button>`)}
- ${user.role === 'reviewer' ? btn('#review', '进入维护工作台', 'review', 'light') : ''}
+    main.innerHTML = `<div class="narrow">${back('#home', '返回首页')}${ownProfile(data)}
  <a class="album-shortcut" href="#album">${icon('book')}<div><strong>我的猫册</strong><small>按校园区域翻看你遇见的猫</small></div>${icon('arrow')}</a>
  <div class="actions">${btn('#atlas/favorites', '我的收藏', 'bookmark', 'light')}${installedAndroid ? btn('#device', '本机草稿', 'image', 'light') : ''}</div>
  ${inbox || messages.length ? `<section class="surface"><h2>站内消息</h2>
      ${inbox ? `<div class="actions">${btn('#community', `参与辨认和命名（${inbox} 项）`, 'chat', 'light')}</div>` : ''}
      ${messages.map(message => `<article class="sheet"><strong>${esc(message.title)}</strong><p>${esc(message.message)}</p><small>目击 #${Number(message.sighting_id)} · ${esc(date(message.created))}</small></article>`).join('')}
  </section>` : ''}
- <section class="surface"><h2>我的徽章</h2>${badgeList(data.badges)}</section>
  <div class="section-head"><h2>重遇卡片</h2></div>${reunions.length ? reunions.map((r, i) => `<article class="recap"><h2>${esc(r.cat_name)} <span>相隔 ${Number(r.days)} 天</span></h2><div class="compare">${[[r.first_photo_url, r.first_at, '初次目击'], [r.last_photo_url, r.last_at, '最近目击']].map(([url, when, title]) => `<figure>${img(url, title, 'loading="lazy"')}<figcaption>${title} · ${esc(date(when))}</figcaption></figure>`).join('')}</div><button type="button" class="btn light" data-export="${i}">生成可保存卡片</button><div class="export-result"></div></article>`).join('') : empty('time', '下一次相遇，会留下对照', '再次记录同一只猫并确认身份后，就能在这里看到两次目击的照片。')}
- <div class="section-head"><h2>我的目击</h2><span>${sightings.length} 条</span></div><div class="stack">${sightings.length ? sightings.map(entry).join('') : empty('camera', '还没有目击记录', '在校园偶遇一只猫时，拍下一张照片。', btn('#capture', '记录目击', 'camera'))}</div>
+ <div class="section-head"><h2>最近目击</h2><span>${sightings.length} 条</span></div><div class="stack">${sightings.length ? sightings.slice(0, 3).map(entry).join('') : empty('camera', '还没有目击记录', '在校园偶遇一只猫时，拍下一张照片。', btn('#capture', '记录目击', 'camera'))}</div>
+ ${sightings.length > 3 ? `<details class="surface"><summary>更早的目击</summary><div class="stack">${sightings.slice(3).map(entry).join('')}</div></details>` : ''}
+ ${user.role === 'reviewer' ? btn('#review', '进入维护工作台', 'review', 'light') : ''}
  ${androidUpdateBox()}
  ${androidOriginBox()}
  <details class="surface"><summary>猫猫助手与模型设置</summary><p class="hint">可在此配置你的个人 AI 接口${user.role === 'reviewer' ? '或全校共用的模型服务' : ''}，未设置时默认使用校园图鉴助手。</p><div class="actions">${btn('#agent-settings', '配置 AI 助手接口', 'focus', 'light')}</div></details>
- <details class="surface"><summary>账号管理</summary><form id="delete-account"><p>注销后将撤回你的目击、照片及由此产生的公开记录。请确认需要注销，再输入当前密码。</p><label class="field"><span>当前密码</span><input name="password" type="password" required autocomplete="current-password"></label><p class="form-error"></p><button class="btn light" type="submit">确认注销账号</button></form></details></div>`;
+ <details class="surface"><summary>账号管理</summary><p>${esc(user.email)}</p><button class="btn light" id="logout">退出登录</button><form id="delete-account"><p>注销后将撤回你的目击、照片及由此产生的公开记录。请确认需要注销，再输入当前密码。</p><label class="field"><span>当前密码</span><input name="password" type="password" required autocomplete="current-password"></label><p class="form-error"></p><button class="btn light" type="submit">确认注销账号</button></form></details></div>`;
+    clean = bindProfile(main, route);
     bindAndroidOrigin(main);
     const out = main.querySelector('#logout');
     out.onclick = () => busy(out, async () => {
@@ -514,6 +552,22 @@ async function route() {
         if (page === 'me') {
             if (session) me(personal);
             else guestMe();
+            return;
+        }
+        if (page === 'profile') {
+            if (!validProfileToken(id) || parts.length !== 2) {
+                unavailableProfile(main);
+            } else if (!session) {
+                auth('login', requested);
+            } else {
+                try {
+                    const profile = await api('/profiles/' + id);
+                    if (version === serial) sharedProfile(main, profile);
+                } catch (error) {
+                    if (error.status !== 404) throw error;
+                    if (version === serial) unavailableProfile(main);
+                }
+            }
             return;
         }
         if (page === 'community') {

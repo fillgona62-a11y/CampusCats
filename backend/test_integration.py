@@ -2,6 +2,8 @@
 
 import argparse
 import base64
+import hashlib
+import hmac
 import io
 import json
 import os
@@ -48,8 +50,17 @@ def request(origin, path, payload=None, cookie=""):
 
 
 def account(origin, username):
+    email = username + "@example.edu"
+    path = Path(os.environ["CAMPUS_DATA_DIR"]) / "campus.sqlite3"
+    request_id = "integration-" + username
+    code = "286953"
+    message = f"register\0{email}\0{request_id}\0{code}".encode()
+    key = os.environ["CAMPUS_REGISTRATION_CODE_KEY"].encode()
+    with closing(catalog.connect(path)) as db, db:
+        db.execute("INSERT INTO registration_codes(email,code_digest,expires_at,request_id) VALUES(?,?,?,?)",
+                   (email, hmac.new(key, message, hashlib.sha256).hexdigest(), int(time.time()) + 600, request_id))
     status, payload, headers = request(origin, "/api/register", {
-        "email": username + "@example.edu", "password": "test-password-123", "nickname": username,
+        "email": email, "password": "test-password-123", "nickname": username, "verification_code": code,
     })
     assert status == 200, (status, payload)
     return headers["Set-Cookie"].split(";", 1)[0], payload["user"]["id"]
@@ -116,6 +127,22 @@ def exercise(go, python, path):
     assert request(go, "/api/session", cookie=cookie)[1]["user"]["id"] == uid
     second, uid2 = account(go, "second")
     assert request(python, "/api/session", cookie=second)[1]["user"]["id"] == uid2
+    initial_go = request(go, "/api/me", cookie=cookie)[1]
+    initial_python = request(python, "/api/me", cookie=cookie)[1]
+    assert initial_go["badge_catalog"] == initial_python["badge_catalog"]
+    assert initial_go["profile"] == initial_python["profile"]
+    assert request(python, "/api/me/avatar", {"preset": "avatar-18"}, cookie)[0] == 200
+    profile = request(go, "/api/me/profile", {"bio": "巡猫", "share": True}, cookie)[1]["profile"]
+    url = "/api/profiles/" + profile["share_token"]
+    assert request(python, url)[0] == 401
+    shared_python = request(python, url, cookie=second)[1]
+    assert request(go, url, cookie=second)[1] == shared_python
+    assert shared_python == {"profile": {"nickname": "first", "bio": "巡猫", "avatar_preset": "avatar-18",
+                                         "avatar_url": None}, "badges": []}
+    assert request(go, "/api/me/avatar", {"image": photo("orange")}, cookie)[0] == 200
+    assert request(python, url + "/avatar", cookie=second)[:2] == request(go, url + "/avatar", cookie=second)[:2]
+    assert request(python, "/api/me/profile", {"share": False}, cookie)[0] == 200
+    assert request(go, url, cookie=second)[0] == 404
     assert request(go, "/")[0] == 200
     assert request(go, "/sw.js")[0] == 200
 
@@ -181,6 +208,7 @@ def main():
     with tempfile.TemporaryDirectory() as temp:
         os.environ.update(CAMPUS_DATABASE_URL=os.environ["CAMPUS_TEST_DATABASE_URL"], CAMPUS_DATA_DIR=temp,
                           CAMPUS_VISION_KEY="local-fixture-only-0123456789-123456", CAMPUS_SECURE_COOKIE="0",
+                          CAMPUS_REGISTRATION_CODE_KEY="integration-only-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                           CAMPUS_ACCEL_MEDIA="0", CAMPUS_DISABLE_DEFAULT_ADMIN="1", CAMPUS_TRUST_LOCAL_PROXY="1")
         subprocess.run([sys.executable, "-B", str(ROOT / "server/migrate_postgres.py"), "--init"], check=True)
         with closing(catalog.connect(Path(temp) / "campus.sqlite3")) as db:

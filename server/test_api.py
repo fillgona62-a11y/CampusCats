@@ -17,6 +17,7 @@ from PIL import Image, ImageDraw
 from app import App
 from backup import backup
 from catalog import connect
+from test_registration_fixture import call_with_registration_fixture
 
 
 class CatalogFlow(unittest.TestCase):
@@ -37,7 +38,7 @@ class CatalogFlow(unittest.TestCase):
         reply = {}
         def start(status, headers):
             reply.update(code=int(status[:3]),headers=dict(headers))
-        result = b"".join(self.app(env,start))
+        result = b"".join(call_with_registration_fixture(self.app, env, start))
         self.assertIn(reply["code"], expected if isinstance(expected, tuple) else (expected,), (path,result[:500]))
         body = json.loads(result) if "json" in reply["headers"]["Content-Type"] else result
         return body,reply["headers"]

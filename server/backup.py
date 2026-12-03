@@ -35,6 +35,9 @@ def backup(data, media, destination):
                 db.execute("DELETE FROM sessions")
                 db.execute("DELETE FROM throttle")
                 db.execute("DELETE FROM agent_providers")
+                for table in ("registration_codes", "registration_code_requests"):
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                        db.execute(f"DELETE FROM {table}")
                 db.commit()
             with ZipFile(temp,"w") as archive:
                 archive.write(snapshot,"campus.sqlite3",compress_type=ZIP_DEFLATED)

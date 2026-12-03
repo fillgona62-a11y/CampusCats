@@ -20,6 +20,7 @@ except ImportError:
 from PIL import Image, ImageDraw
 
 import accounts
+from test_registration_fixture import call_with_registration_fixture
 import agent
 import encoder
 import vision
@@ -58,7 +59,7 @@ class OptimizationSuite(unittest.TestCase):
         def start(status, headers):
             reply.update(code=int(status[:3]), headers=dict(headers))
 
-        result = b"".join(self.app(env, start))
+        result = b"".join(call_with_registration_fixture(self.app, env, start))
         self.assertEqual(reply["code"], expected, (path, result[:500]))
         ct = reply["headers"].get("Content-Type", "")
         body = json.loads(result) if "json" in ct and result else result

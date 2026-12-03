@@ -90,6 +90,8 @@ def write_backup(dsn, data_dir, media_dir, destination):
                 media_names = sorted(name for (name,) in db.execute(MEDIA_QUERY))
                 key_digest = agent_key_digest(db, data_dir)
                 pg_tool("pg_dump", dsn, "--format=custom", "--no-owner", "--no-privileges",
+                        "--exclude-table-data", "registration_codes",
+                        "--exclude-table-data", "registration_code_requests",
                         "--snapshot", snapshot, "--file", dump)
                 for name in media_names:
                     if not MEDIA_NAME.fullmatch(name):

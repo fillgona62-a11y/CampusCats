@@ -1,7 +1,10 @@
 package campus.cats
 
+import android.os.SystemClock
+import android.util.Patterns
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +22,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,11 +33,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -79,9 +85,9 @@ internal fun HomeScreen(vm: CampusViewModel, nav: NavHostController) {
 }
 
 @Composable
-internal fun AtlasScreen(vm: CampusViewModel, nav: NavHostController) {
+internal fun AtlasScreen(vm: CampusViewModel, nav: NavHostController, initiallyFavorites: Boolean = false) {
     var query by rememberSaveable { mutableStateOf("") }
-    var favoriteOnly by rememberSaveable { mutableStateOf(false) }
+    var favoriteOnly by rememberSaveable { mutableStateOf(initiallyFavorites) }
     DataPage(vm, "/home") { home ->
         var favoriteIds by remember(vm.api, vm.identity, vm.revision) { mutableStateOf(emptySet<String>()) }
         androidx.compose.runtime.LaunchedEffect(vm.api, vm.identity, vm.revision, favoriteOnly) {
@@ -169,6 +175,18 @@ internal fun LoginScreen(vm: CampusViewModel, nav: NavHostController) {
     var password by remember { mutableStateOf("") }
     var supplied by remember { mutableStateOf("") }
     var recovery by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    var sentTo by rememberSaveable(vm.identity) { mutableStateOf("") }
+    var resendAt by rememberSaveable(vm.identity) { mutableStateOf(0L) }
+    var resendIn by remember { mutableStateOf(0L) }
+    val normalizedEmail = email.trim().lowercase()
+    LaunchedEffect(resendAt, normalizedEmail, sentTo) {
+        do {
+            val remaining = if (normalizedEmail == sentTo) resendAt - SystemClock.elapsedRealtime() else 0L
+            resendIn = ((remaining + 999) / 1000).coerceIn(0, 60)
+            if (resendIn > 0) delay(250)
+        } while (resendIn > 0)
+    }
     Page {
         Heading(when (mode) { "register" -> "创建观察账号"; "recover" -> "重设密码"; else -> "登录琴园有猫" })
         if (recovery.isNotBlank()) {
@@ -184,21 +202,50 @@ internal fun LoginScreen(vm: CampusViewModel, nav: NavHostController) {
                     FilterChip(mode == key, { if (!action.busy) { mode = key; error = "" } }, { Text(label) })
                 }
             }
-            Entry("邮箱", email) { email = it }
-            if (mode == "register") Entry("昵称", nickname) { nickname = it }
+            Entry("邮箱", email) {
+                if (email.trim().lowercase() != it.trim().lowercase()) code = ""
+                email = it
+            }
+            if (mode == "register") {
+                Entry("昵称", nickname) { nickname = it }
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = { code = it.filter { char -> char in '0'..'9' }.take(6) },
+                    label = { Text("六位邮箱验证码") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedButton(enabled = !action.busy && resendIn == 0L &&
+                    Patterns.EMAIL_ADDRESS.matcher(normalizedEmail).matches(), onClick = {
+                    action.run {
+                        error = ""
+                        val destination = normalizedEmail
+                        vm.api.json("/register/code", jsonOf("email" to destination))
+                        sentTo = destination
+                        resendAt = SystemClock.elapsedRealtime() + 60_000
+                        code = ""
+                    }
+                }) { Text(if (resendIn > 0) "${resendIn} 秒后重发" else "发送验证码") }
+                if (sentTo == normalizedEmail && sentTo.isNotBlank()) Text("请查收邮箱中的验证码。")
+            }
             if (mode == "recover") Entry("恢复码", supplied, secret = true) { supplied = it }
             Entry(if (mode == "recover") "新密码" else "密码", password, secret = true) { password = it }
             if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
             Button(
                 enabled = !action.busy && email.isNotBlank() && password.isNotBlank() &&
-                    (mode != "register" || nickname.isNotBlank()) && (mode != "recover" || supplied.isNotBlank()),
+                    (mode != "register" || (nickname.isNotBlank() && code.length == 6)) &&
+                    (mode != "recover" || supplied.isNotBlank()),
                 onClick = {
                     action.run {
                         error = ""
-                        recovery = vm.signIn(mode, jsonOf("email" to email.trim(), "password" to password,
-                            "nickname" to nickname.trim(), "recovery_code" to supplied.trim()))
+                        val payload = jsonOf("email" to email.trim(), "password" to password,
+                            "nickname" to nickname.trim(), "recovery_code" to supplied.trim())
+                        if (mode == "register") payload.put("verification_code", code)
+                        recovery = vm.signIn(mode, payload)
                         password = ""
                         supplied = ""
+                        code = ""
                         if (recovery.isBlank()) nav.popBackStack()
                     }
                 }
@@ -277,36 +324,47 @@ internal fun MeScreen(vm: CampusViewModel, nav: NavHostController, notice: (Stri
     } else {
         DataPage(vm, "/me") { data ->
             Page {
-                Heading(user.text("nickname"), user.text("email"))
+                val profile = data.optJSONObject("profile")
+                val badges = profileBadges(data)
+                val sightings = data.items("sightings").filter { it.optLong("frame_id") > 0 }
+                    .distinctBy { it.optLong("frame_id") }
+                ProfileOverview(vm, user, data, profile, badges, sightings.size, action, notice)
+                ProfileBadgeWall(badges)
+                InlineActions {
+                    TextButton(onClick = { nav.open("album") }) { Text("猫册与重遇卡") }
+                    TextButton(onClick = { nav.open("atlas/favorites") }) { Text("收藏") }
+                }
                 if (data.optInt("community_inbox") > 0) {
                     Button(onClick = { nav.open("community") }) { Text("${data.optInt("community_inbox")} 项待参与辨认或命名") }
                 }
                 data.items("community_notifications").forEach {
                     Panel { Text(it.text("title"), fontWeight = FontWeight.SemiBold); Text(it.text("message")) }
                 }
-                val badges = data.items("badges")
-                if (badges.isNotEmpty()) Panel {
-                    Text("我的徽章", style = MaterialTheme.typography.titleMedium)
-                    badges.forEach { Text("${it.text("title")} ×${it.optInt("count")} · ${it.text("description")}") }
+                Heading("我的目击")
+                if (sightings.isEmpty()) {
+                    Text("还没有目击记录。")
+                } else {
+                    var showAll by rememberSaveable(vm.identity) { mutableStateOf(false) }
+                    (if (showAll) sightings else sightings.take(3)).forEach { item ->
+                        Panel {
+                            Text(item.text("area"), fontWeight = FontWeight.SemiBold)
+                            Text(campusTime(item.text("observed_at")))
+                            TextButton(onClick = { nav.open("receipt/${item.optLong("frame_id")}") }) { Text("查看回执") }
+                        }
+                    }
+                    if (sightings.size > 3) TextButton(onClick = { showAll = !showAll }) {
+                        Text(if (showAll) "收起目击" else "全部目击")
+                    }
                 }
                 Panel {
-                    TextButton(onClick = { nav.open("album") }) { Text("我的相册和重遇卡") }
+                    Text("账号设置", style = MaterialTheme.typography.titleMedium)
+                    Text(user.text("email"), style = MaterialTheme.typography.bodySmall)
                     TextButton(onClick = { nav.open("agent") }) { Text("猫猫助手设置") }
                     if (user.text("role") == "reviewer") TextButton(onClick = { nav.open("review") }) { Text("档案维护") }
                     TextButton(enabled = !action.busy, onClick = { action.run { vm.signOut() } }) { Text("退出账号") }
                     TextButton(enabled = !action.busy, onClick = { deleteDialog = true }) { Text("注销账号") }
                 }
                 More()
-                val uniqueFrames = data.items("sightings").distinctBy { it.optLong("frame_id") }
-                if (uniqueFrames.isNotEmpty()) Heading("我的目击")
-                uniqueFrames.forEach { item ->
-                    val id = item.optLong("frame_id")
-                    if (id > 0) Panel {
-                        Text(item.text("area"), fontWeight = FontWeight.SemiBold)
-                        Text(campusTime(item.text("observed_at")))
-                        TextButton(onClick = { nav.open("receipt/$id") }) { Text("查看回执") }
-                    }
-                }
             }
         }
     }

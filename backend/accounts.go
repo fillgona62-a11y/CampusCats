@@ -176,6 +176,19 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, mode strin
 		return err
 	}
 
+	var code, codeKey string
+	if mode == "register" {
+		code, _ = body["verification_code"].(string)
+		if !registrationDigits.MatchString(strings.TrimSpace(code)) {
+			return problem(http.StatusBadRequest, "请输入邮件中的 6 位验证码。旧版客户端可在网页注册。")
+		}
+		code = strings.TrimSpace(code)
+		codeKey = registrationKey()
+		if codeKey == "" {
+			return problem(http.StatusServiceUnavailable, "邮件验证暂不可用，请稍后再试。")
+		}
+	}
+
 	var id int64
 	var salt, stored, newHash []byte
 	var nickname, suppliedRecovery, nextRecovery string
@@ -228,7 +241,17 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, mode strin
 
 	switch mode {
 	case "register":
-		err := tx.QueryRow(ctx, "INSERT INTO users(email,nickname,salt,password_hash,recovery_hash) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING id",
+		verified, err := consumeRegistrationCode(ctx, tx, codeKey, email, code)
+		if err != nil {
+			return err
+		}
+		if !verified {
+			if err := tx.Commit(ctx); err != nil {
+				return err
+			}
+			return problem(http.StatusBadRequest, "验证码错误、已过期或已用完，请重新获取。")
+		}
+		err = tx.QueryRow(ctx, "INSERT INTO users(email,nickname,salt,password_hash,recovery_hash) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING id",
 			email, nickname, salt, newHash, digest(nextRecovery)).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return problem(http.StatusConflict, "这个邮箱已经注册。")

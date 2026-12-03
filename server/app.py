@@ -22,7 +22,9 @@ from wsgiref.simple_server import WSGIServer, make_server
 import accounts
 import community
 import diagnostics
+import profiles
 import providers
+import registration
 import surveys
 import agent
 from catalog import (SIGHTING_QUERY, audit, catalog, connect, detect_photo, encounter_receipt, map_sightings, field, identify, integer, journal_feed,
@@ -114,6 +116,7 @@ def delete_account(db, media_dir, uid, body):
         "JOIN sightings s ON s.id=t.sighting_id JOIN frames f ON f.id=s.frame_id WHERE f.user_id=?", (uid,uid,uid))]
     db.execute("DELETE FROM sessions WHERE user_id=?",(uid,))
     db.execute("DELETE FROM cat_favorites WHERE user_id=?",(uid,))
+    db.execute("DELETE FROM user_profiles WHERE user_id=?", (uid,))
     db.execute("DELETE FROM community_votes WHERE user_id=? AND sighting_id IN (SELECT sighting_id FROM community_topics WHERE state='poll')", (uid,))
     db.execute("DELETE FROM agent_providers WHERE owner=?", (uid,))
     db.execute("DELETE FROM spot_checks WHERE user_id=?",(uid,))
@@ -185,10 +188,19 @@ class App:
                             raise Problem("请求来源无效。",403)
                         data = self.post(db,path,user,env,headers)
                     elif method == "GET" and path.startswith("/api/"):
-                        if path in ("/api/community", "/api/home", "/api/me", "/api/review") or path.startswith(("/api/community/page/", "/api/cats/")):
+                        if path in ("/api/community", "/api/home", "/api/me", "/api/review") or path.startswith(("/api/community/page/", "/api/cats/")) or re.fullmatch(r"/api/profiles/[a-f0-9]{32}", path):
                             community.close_due(db)
                         db.execute("BEGIN")
-                        data = self.get(db,path,user)
+                        if path == "/api/me/avatar":
+                            body, mime = profiles.avatar(db, require(user)), "image/jpeg"
+                            data = None
+                        elif match := re.fullmatch(r"/api/profiles/([a-f0-9]{32})/avatar", path):
+                            require(user)
+                            uid, _ = profiles.shared_profile(db, match[1])
+                            body, mime = profiles.avatar(db, uid), "image/jpeg"
+                            data = None
+                        else:
+                            data = self.get(db,path,user)
                     elif method in {"HEAD","GET"} and path.startswith("/media/"):
                         status, body, mime = self.media_response(db,path,user,env,headers)
                         data = None
@@ -326,9 +338,17 @@ class App:
                 return {"user":None,"sightings":[],"reunions":[]}
             uid = user["id"]
             rows = db.execute(SIGHTING_QUERY+" WHERE f.user_id=? ORDER BY f.observed_at DESC,s.id DESC",(uid,))
+            awards = community.badges(db, uid)
+            earned = [{key: badge[key] for key in ("title", "description", "count", "icon")}
+                      for badge in awards if badge["unlocked"]]
             return {"user":user,"sightings":serialize(db,rows,private=True),"reunions":reunions(db,uid),
-                    "badges":community.badges(db, uid),"community_inbox":community.inbox(db, uid),
+                    "badges":earned,"badge_catalog":awards,"profile":profiles.own_profile(db, uid),
+                    "community_inbox":community.inbox(db, uid),
                     "community_notifications":community.notifications(db, uid)}
+        if match := re.fullmatch(r"/api/profiles/([a-f0-9]{32})", path):
+            require(user)
+            uid, profile = profiles.shared_profile(db, match[1])
+            return {"profile": profile, "badges": [award for award in community.badges(db, uid) if award["unlocked"]]}
         if path == "/api/review":
             require(user,reviewer=True)
             rows = db.execute(SIGHTING_QUERY+" WHERE s.status='pending' AND NOT EXISTS "
@@ -358,6 +378,13 @@ class App:
         raise Problem("接口不存在。",404)
 
     def post(self, db, path, user, env, headers):
+        if path == "/api/register/code":
+            email = accounts.email_field(read_json(env, 8192))
+            return registration.request_code(db, email, accounts.client_ip(env))
+        if path == "/api/me/profile":
+            return profiles.update_profile(db, require(user), read_json(env, 8192))
+        if path == "/api/me/avatar":
+            return profiles.update_avatar(db, require(user), read_json(env, profiles.AVATAR_JSON_LIMIT))
         if path == "/api/agent/settings":
             uid = require(user)
             body = read_json(env, 8192)

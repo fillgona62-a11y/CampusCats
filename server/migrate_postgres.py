@@ -21,7 +21,7 @@ from database import WRITE_LOCK, PostgresConnection
 
 HERE = Path(__file__).resolve().parent
 TABLES = (
-    "users", "sessions", "throttle", "photo_reviews", "cats", "campus_areas",
+    "users", "user_profiles", "sessions", "throttle", "photo_reviews", "cats", "campus_areas",
     "cat_favorites", "frames", "sightings", "community_topics", "community_votes",
     "community_notifications", "spot_checks", "thumbnails", "auto_identity",
     "aliases", "audit", "agent_providers",

@@ -196,7 +196,8 @@ private val labels = mapOf(
     "cat/{id}" to "猫咪档案", "login" to "账号", "drafts" to "本机草稿",
     "draft/{id}" to "编辑草稿", "map" to "校园地图", "assistant" to "猫猫助手",
     "agent" to "助手设置", "album" to "我的相册", "receipt/{id}" to "目击回执",
-    "surveys" to "定点观察", "updates" to "应用更新", "review" to "档案维护"
+    "surveys" to "定点观察", "updates" to "应用更新", "review" to "档案维护",
+    "atlas/favorites" to "我的收藏"
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -277,6 +278,7 @@ private fun CampusApp(vm: CampusViewModel = viewModel()) {
         ) {
             composable("home") { HomeScreen(vm, nav) }
             composable("atlas") { AtlasScreen(vm, nav) }
+            composable("atlas/favorites") { AtlasScreen(vm, nav, initiallyFavorites = true) }
             composable("capture") { CaptureScreen(vm, nav, null, showMessage) }
             composable("community") { CommunityScreen(vm, nav, showMessage) }
             composable("me") { MeScreen(vm, nav, showMessage) }

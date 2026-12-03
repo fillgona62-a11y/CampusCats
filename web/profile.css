@@ -1,0 +1,85 @@
+.account-profile, .account-wall {
+    padding-block: 1.25rem;
+    border-block-end: 1px solid #cfdcd2;
+}
+.account-heading {
+    display: grid;
+    grid-template-columns: 80px minmax(0, 1fr);
+    gap: 1rem;
+    align-items: start;
+    margin-block: 1rem;
+}
+.account-heading h1 {
+    margin: 0;
+    font-size: 1.75rem;
+    line-height: 1.2;
+    letter-spacing: 0;
+    overflow-wrap: anywhere;
+}
+.account-heading p { margin-block: .5rem; overflow-wrap: anywhere; white-space: pre-line; }
+.account-avatar {
+    display: grid;
+    place-items: center;
+    width: 80px;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    overflow: hidden;
+    background: #e1eddf;
+    color: #28574a;
+}
+.account-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.account-avatar svg { width: 32px; height: 32px; }
+.account-earnings, .account-badges {
+    padding: 0;
+    list-style: none;
+}
+.account-earnings { display: flex; flex-wrap: wrap; gap: .4rem .75rem; margin-block: .6rem 0; }
+.account-earnings li { display: flex; align-items: center; gap: .3rem; font-size: .85rem; font-weight: 650; }
+.account-earnings svg { width: 1rem; height: 1rem; color: #33775d; }
+.account-stats {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    margin: 1rem 0;
+    padding-block: .65rem;
+    background: #edf4ee;
+    border-radius: 8px;
+}
+.account-stats div { padding: .15rem .4rem; text-align: center; }
+.account-stats div + div { border-inline-start: 1px solid #d2dfd5; }
+.account-stats dt { font-size: .85rem; }
+.account-stats dd { margin: .15rem 0 0; font-size: 1.15rem; font-weight: 700; }
+.account-edit summary { padding: .55rem 0; color: #28574a; font-weight: 650; cursor: pointer; }
+.account-edit form { display: grid; gap: .75rem; padding-block: .8rem; max-width: 38rem; }
+.account-edit form + form { border-block-start: 1px solid #d4dfd7; }
+.account-switch { display: flex; align-items: baseline; gap: .6rem; }
+.account-switch input { flex: 0 0 auto; inline-size: 1rem; block-size: 1rem; margin: 0; accent-color: #286650; }
+.account-presets { min-width: 0; margin: 0; padding: 0; border: 0; }
+.account-presets legend { margin-block-end: .4rem; }
+.account-presets div { display: flex; flex-wrap: wrap; gap: .4rem; }
+.account-preset {
+    width: 50px;
+    height: 50px;
+    display: grid;
+    place-items: center;
+    border: 1px solid #cbd9d0;
+    border-radius: 50%;
+    background: #f1f6f2;
+    cursor: pointer;
+}
+.account-preset[aria-pressed="true"] { border: 2px solid #286650; background: #dcebdd; }
+.account-preset img { width: 38px; height: 38px; object-fit: contain; }
+.account-crop:not([hidden]) { display: flex; flex-wrap: wrap; gap: .85rem; align-items: center; }
+.account-crop canvas { width: min(128px, 100%); height: auto; border-radius: 50%; }
+.account-crop > div { flex: 1 1 9rem; min-width: 0; }
+.account-badges { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: .8rem; margin: .75rem 0 0; }
+.account-badges li { display: flex; gap: .6rem; align-items: flex-start; padding: .7rem 0; }
+.account-badges .badge-mark { display: grid; flex: 0 0 2rem; place-items: center; height: 2rem; border-radius: 50%; }
+.account-badges .badge-mark svg { width: 1rem; height: 1rem; }
+.account-badges .locked .badge-mark { background: #e9eae9; color: #606962; }
+.account-badges .earned .badge-mark { background: #cfe9d8; color: #20583f; }
+.account-badges strong, .account-badges span:not(.badge-mark) { display: block; }
+.account-badges span:not(.badge-mark), .account-badges p { font-size: .8rem; }
+.account-badges p { margin: .2rem 0 0; }
+.account-code { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .6rem; }
+.account-code .field { flex: 1 1 8rem; margin: 0; }
+.account-code .btn { min-width: 8.5rem; }

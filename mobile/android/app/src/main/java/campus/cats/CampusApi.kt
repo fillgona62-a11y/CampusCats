@@ -70,8 +70,17 @@ internal class CampusApi(context: Context, val origin: HttpUrl) {
         }
     }
 
-    suspend fun image(path: String): Bitmap? = withContext(Dispatchers.IO) {
-        if (!Regex("/media/(crop|thumb|frame)/[0-9]+[.]jpg").matches(path)) return@withContext null
+    suspend fun image(path: String): Bitmap? {
+        if (!Regex("/media/(crop|thumb|frame)/[0-9]+[.]jpg").matches(path)) return null
+        return loadImage(path)
+    }
+
+    suspend fun avatar(path: String): Bitmap? {
+        if (!Regex("/api/me/avatar(?:[?]v=[A-Za-z0-9_-]{1,96})?").matches(path)) return null
+        return loadImage(path)
+    }
+
+    private suspend fun loadImage(path: String): Bitmap? = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(resolve(path)).cacheControl(CacheControl.FORCE_NETWORK).build()
         try {
             transport.newCall(request).execute().use { response ->

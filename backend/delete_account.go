@@ -78,6 +78,7 @@ func (s *server) deleteAccount(w http.ResponseWriter, r *http.Request) error {
 	}
 	for _, query := range []string{
 		"DELETE FROM sessions WHERE user_id=$1",
+		"DELETE FROM user_profiles WHERE user_id=$1",
 		"DELETE FROM cat_favorites WHERE user_id=$1",
 		"DELETE FROM community_votes WHERE user_id=$1 AND sighting_id IN (SELECT sighting_id FROM community_topics WHERE state='poll')",
 		"DELETE FROM agent_providers WHERE owner=$1",

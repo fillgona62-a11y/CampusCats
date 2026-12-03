@@ -62,7 +62,11 @@ func (s *server) me(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	badges, err := readBadges(ctx, tx, u.ID)
+	badges, err := readBadgeCatalog(ctx, tx, u.ID)
+	if err != nil {
+		return err
+	}
+	profile, err := readUserProfile(ctx, tx, u.ID)
 	if err != nil {
 		return err
 	}
@@ -91,11 +95,21 @@ func (s *server) me(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"user": u, "sightings": sightings, "reunions": reunion,
-		"badges": badges, "community_inbox": inbox, "community_notifications": notifications})
+		"badges": unlockedBadges(badges), "badge_catalog": badges, "profile": profile,
+		"community_inbox": inbox, "community_notifications": notifications})
 	return nil
 }
 
-func readBadges(ctx context.Context, db dbQuery, uid int64) ([]map[string]any, error) {
+type earnedBadge struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Icon        string `json:"icon"`
+	Count       int64  `json:"count"`
+	Unlocked    bool   `json:"unlocked"`
+}
+
+func readBadgeCatalog(ctx context.Context, db dbQuery, uid int64) ([]earnedBadge, error) {
 	var found, named, votes int64
 	if err := db.QueryRow(ctx, `SELECT COUNT(*) FILTER(WHERE f.user_id=$1 AND t.result='new'),
         COUNT(*) FILTER(WHERE t.named_by=$1)
@@ -107,20 +121,21 @@ func readBadges(ctx context.Context, db dbQuery, uid int64) ([]map[string]any, e
         WHERE v.user_id=$1 AND t.result IS NOT NULL AND v.choice=t.result AND v.choice!='unclear'`, uid).Scan(&votes); err != nil {
 		return nil, err
 	}
-	badges := []map[string]any{}
-	for _, badge := range []struct {
-		title, description, icon string
-		count                    int64
-	}{
-		{"校园寻猫员", "首发并确认了校园新猫", "pin", found},
-		{"猫名题签", "为新猫定下图鉴名字", "book", named},
-		{"花纹见证人", "参与了形成身份结论的辨认投票", "focus", votes},
-	} {
-		if badge.count > 0 {
-			badges = append(badges, map[string]any{"title": badge.title, "description": badge.description, "count": badge.count, "icon": badge.icon})
+	return []earnedBadge{
+		{"finder", "校园寻猫员", "首发并确认了校园新猫", "pin", found, found > 0},
+		{"namer", "猫名题签", "为新猫定下图鉴名字", "book", named, named > 0},
+		{"witness", "花纹见证人", "参与了形成身份结论的辨认投票", "focus", votes, votes > 0},
+	}, nil
+}
+
+func unlockedBadges(badges []earnedBadge) []earnedBadge {
+	unlocked := []earnedBadge{}
+	for _, badge := range badges {
+		if badge.Unlocked {
+			unlocked = append(unlocked, badge)
 		}
 	}
-	return badges, nil
+	return unlocked
 }
 
 func readRetakeNotifications(ctx context.Context, db dbQuery, uid int64) ([]map[string]any, error) {

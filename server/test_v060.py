@@ -30,6 +30,7 @@ import clip_classifier
 import detector
 import encoder
 import vision
+from test_registration_fixture import call_with_registration_fixture
 
 
 def _rich_photo_b64(bg=(210, 138, 66), stripe=(72, 42, 18), size=(300, 240)):
@@ -57,7 +58,9 @@ class V060UpgradeTests(unittest.TestCase):
         if cookie:
             env["HTTP_COOKIE"] = cookie
         st, hdrs = [], []
-        resp = b"".join(application(env, lambda s, h: (st.append(int(s.split()[0])), hdrs.append(dict(h)))))
+        resp = b"".join(call_with_registration_fixture(
+            application, env, lambda s, h: (st.append(int(s.split()[0])), hdrs.append(dict(h)))
+        ))
         return st[0], json.loads(resp.decode("utf-8")), hdrs[0]
 
     def test_detector_80_class_rejects_person_and_dog_anchors(self):

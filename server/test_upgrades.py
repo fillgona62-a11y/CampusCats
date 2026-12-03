@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from PIL import Image, ImageDraw
+from test_registration_fixture import call_with_registration_fixture
 
 import diagnostics
 from app import App
@@ -60,7 +61,7 @@ class UpgradeFeatureTests(unittest.TestCase):
         def start(status, headers):
             reply.update(code=int(status[:3]), headers=dict(headers))
 
-        result = b"".join(self.app(env, start))
+        result = b"".join(call_with_registration_fixture(self.app, env, start))
         self.assertEqual(reply["code"], expected, (path, result[:500]))
         body = json.loads(result) if "json" in reply["headers"]["Content-Type"] else result
         return body, reply["headers"]

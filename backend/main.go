@@ -27,14 +27,15 @@ import (
 )
 
 type server struct {
-	db           *pgxpool.Pool
-	secureCookie bool
-	accelMedia   bool
-	mediaDir     string
-	webDir       string
-	downloadsDir string
-	trusted      []netip.Prefix
-	apk          apkCache
+	db                   *pgxpool.Pool
+	secureCookie         bool
+	accelMedia           bool
+	mediaDir             string
+	webDir               string
+	downloadsDir         string
+	trusted              []netip.Prefix
+	apk                  apkCache
+	sendRegistrationMail func(context.Context, string, string) error
 }
 
 type apiProblem struct {
@@ -225,6 +226,7 @@ func (s *server) routes() http.Handler {
 		return nil
 	}))
 	mux.HandleFunc("GET /api/session", handle(s.session))
+	mux.HandleFunc("POST /api/register/code", handle(s.requestRegistrationCode))
 	for _, mode := range []string{"login", "register", "recover"} {
 		mux.HandleFunc("POST /api/"+mode, handle(func(w http.ResponseWriter, r *http.Request) error {
 			return s.authenticate(w, r, mode)
@@ -245,6 +247,11 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /api/areas", handle(s.areas))
 	mux.HandleFunc("GET /api/app/version", handle(s.appVersion))
 	mux.HandleFunc("GET /api/me", handle(s.me))
+	mux.HandleFunc("POST /api/me/profile", handle(s.updateUserProfile))
+	mux.HandleFunc("POST /api/me/avatar", handle(s.updateUserAvatar))
+	mux.HandleFunc("GET /api/me/avatar", handle(s.userAvatar))
+	mux.HandleFunc("GET /api/profiles/{token}", handle(s.sharedUserProfile))
+	mux.HandleFunc("GET /api/profiles/{token}/avatar", handle(s.sharedUserAvatar))
 	mux.HandleFunc("GET /api/me/album", handle(s.album))
 	mux.HandleFunc("GET /api/me/frames/{id}", handle(s.encounter))
 	mux.HandleFunc("GET /api/surveys", handle(s.surveys))

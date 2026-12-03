@@ -15,6 +15,30 @@ CREATE TABLE IF NOT EXISTS sessions (
     user_id INTEGER NOT NULL REFERENCES users,
     expires INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS user_profiles (
+    user_id INTEGER PRIMARY KEY REFERENCES users ON DELETE CASCADE,
+    bio TEXT NOT NULL DEFAULT '',
+    share_token TEXT UNIQUE,
+    avatar_preset TEXT,
+    avatar_image BLOB,
+    avatar_version TEXT,
+    CHECK (avatar_preset IS NULL OR avatar_image IS NULL),
+    CHECK ((avatar_image IS NULL) = (avatar_version IS NULL))
+);
+CREATE TABLE IF NOT EXISTS registration_codes (
+    email TEXT PRIMARY KEY COLLATE NOCASE,
+    code_digest TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 5),
+    request_id TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS registration_code_requests (
+    email TEXT PRIMARY KEY COLLATE NOCASE,
+    requested_at INTEGER NOT NULL,
+    request_id TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS registration_expires_at ON registration_codes(expires_at);
+CREATE INDEX IF NOT EXISTS registration_requested_at ON registration_code_requests(requested_at);
 CREATE TABLE IF NOT EXISTS throttle (
     bucket TEXT PRIMARY KEY,
     expires INTEGER NOT NULL,

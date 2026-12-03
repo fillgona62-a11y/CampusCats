@@ -212,12 +212,13 @@ def badges(db, uid):
         SELECT count(*) FROM community_votes v JOIN community_topics t ON t.sighting_id=v.sighting_id
         WHERE v.user_id=? AND t.result IS NOT NULL AND v.choice=t.result AND v.choice!='unclear'
     """, (uid,)).fetchone()[0]
-    return [{"title":title,"description":text,"count":count,"icon":icon}
-            for title,text,count,icon in (
-                ("校园寻猫员","首发并确认了校园新猫",found,"pin"),
-                ("猫名题签","为新猫定下图鉴名字",named,"book"),
-                ("花纹见证人","参与了形成身份结论的辨认投票",votes,"focus"),
-            ) if count]
+    return [{"id": badge_id, "title": title, "description": text, "count": count, "icon": icon,
+             "unlocked": count > 0}
+            for badge_id, title, text, count, icon in (
+                ("finder", "校园寻猫员", "首发并确认了校园新猫", found, "pin"),
+                ("namer", "猫名题签", "为新猫定下图鉴名字", named, "book"),
+                ("witness", "花纹见证人", "参与了形成身份结论的辨认投票", votes, "focus"),
+            )]
 
 
 def board(db, uid, offset=0):

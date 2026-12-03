@@ -12,6 +12,7 @@ from http.cookies import CookieError, SimpleCookie
 from catalog import field
 from database import INTEGRITY_ERRORS
 from media import Problem
+import registration
 
 
 def digest(value):
@@ -143,19 +144,30 @@ def cookie(value, secure):
             + ("; Secure" if secure else ""))
 
 
-def auth(db, path, body, env, secure, headers):
+def email_field(body):
     email = field(body, "email", 254, required=True).lower()
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
         raise Problem("请输入有效的邮箱地址。")
+    return email
+
+
+def auth(db, path, body, env, secure, headers):
+    email = email_field(body)
     password = password_field(body, new=path != "login")
     peer = client_ip(env)
     throttle(db, f"auth-ip:{path}:{peer}", 60 if path == "login" else 30, 900)
     throttle(db, f"auth:{path}:{email}", 16, 900)
     if path == "register":
+        code = body.get("verification_code")
+        if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
+            raise Problem("请输入邮箱收到的 6 位验证码。旧版客户端可先使用网页登录注册。")
+        code_key = registration.code_key()
         nickname = field(body, "nickname", 40, required=True)
         recovery_code = secrets.token_urlsafe(18)
         salt = secrets.token_bytes(16)
         credential = password_hash(password,salt)
+        db.execute("BEGIN IMMEDIATE")
+        registration.consume_code(db, email, code, code_key)
         try:
             uid = db.execute("INSERT INTO users(email,nickname,salt,password_hash,recovery_hash) VALUES(?,?,?,?,?) RETURNING id",
                              (email,nickname,salt,credential,digest(recovery_code))).fetchone()[0]

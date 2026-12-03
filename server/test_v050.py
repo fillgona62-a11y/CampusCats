@@ -17,6 +17,7 @@ if str(SERVER_DIR) not in sys.path:
 
 import app as app_mod
 import detector
+from test_registration_fixture import call_with_registration_fixture
 
 
 def _jpeg_data_url(color=(210, 140, 70), size=(260, 260)):
@@ -46,7 +47,7 @@ class V050MultiCatAndGeoTests(unittest.TestCase):
             status_holder.append(int(status.split()[0]))
             headers_holder.append(dict(headers))
 
-        resp = b"".join(application(env, start_resp))
+        resp = b"".join(call_with_registration_fixture(application, env, start_resp))
         return status_holder[0], json.loads(resp.decode("utf-8")), headers_holder[0]
 
     def test_detect_endpoint_returns_multiple_boxes(self):
