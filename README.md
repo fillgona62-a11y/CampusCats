@@ -8,16 +8,16 @@
 
 ## 手机安装
 
-- **Android 8.0 及以上**可安装正式版 0.7.2。已安装正式版的用户可在「我的」检查更新。联网登录后可投稿，也可以先保存本机草稿。[官网下载正式 APK](https://thickearth.online/downloads/CampusCats-Android.apk) · [GitHub 发布页](https://github.com/fillgona62-a11y/CampusCats/releases) · [正式版本信息](downloads/android-release.json)
+- **Android 8.0 及以上**可安装正式版 0.7.3。0.7.3 起启动时会自动检查版本并弹出更新入口，也可在「我的」手动检查；0.7.2 及更早的正式版可在「我的 → 检查应用更新」直接覆盖安装。联网登录后可投稿，也可以先保存本机草稿。[官网下载正式 APK](https://thickearth.online/downloads/CampusCats-Android.apk) · [GitHub 发布页](https://github.com/fillgona62-a11y/CampusCats/releases) · [正式版本信息](downloads/android-release.json)
 - **原生 Android 调试版**可与正式版并存。登录 GitHub，打开对应分支最近一次成功的 Android APK 构建，在产物中下载 `CampusCats-Native-Debug`。[云端构建与调试包](https://github.com/fillgona62-a11y/CampusCats/actions/workflows/build-apk.yml)
 - **iPhone / iPad**可用 Safari 打开在线图鉴，点「分享」→「添加到主屏幕」，以后从桌面图标进入。[打开在线图鉴](https://thickearth.online/)
 - **iOS 开发者**可在 Mac 上解压工程，用 Xcode 打开 `CampusCats.xcodeproj`，在「Signing & Capabilities」选择开发团队后运行到真机。[下载 Xcode 工程 ZIP](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-iOS-Xcode.zip)
 
-如果 Android 安装时提示签名不一致，先联网提交本机草稿，再卸载旧版并安装当前正式包。
+正式版自 0.6.4 起沿用同一签名。应用内更新和覆盖安装会保留本机草稿与登录状态，不需要卸载重装；只有 0.6.3 及更早的旧包因签名不同，才需要先联网提交草稿再卸载安装。
 
 ## 地图与拍照定位
 
-0.7.3 构建候选中，Android 首次进入可一起完成相机和位置授权。拍照时记录快门时间并选取取景期间的近期精确位置，提交前可核对楼名、手动选点或填写地点。主地图支持拖动、缩放和回到当前位置。已确认的目击详情及本人的回执会在地点文字下方显示所保存的目击点。网页提供同样的地图和地点核对流程。
+0.7.3 正式版中，Android 首次进入可一起完成相机和位置授权。拍照时记录快门时间并选取取景期间的近期精确位置，提交前可核对楼名、手动选点或填写地点。主地图支持拖动、缩放和回到当前位置。已确认的目击详情及本人的回执会在地点文字下方显示所保存的目击点。网页提供同样的地图和地点核对流程。
 
 校园楼名参考沈阳理工大学校园导览图。楼栋底稿使用 [CMAB 沈阳建筑屋顶数据（CC BY 4.0）](https://doi.org/10.6084/m9.figshare.27992417)，校园范围来自 [OpenStreetMap](https://www.openstreetmap.org/way/53696355)（[ODbL](https://www.openstreetmap.org/copyright)）。综合楼 A、B、C 共用数据源轮廓，目前分区用于候选提示。配准误差和出入口仍需在校内核验。站点更新先执行 [数据库升级](deploy/README.md#更新现有站点)。
 
@@ -86,6 +86,14 @@ python -m pip install "opencv-python-headless>=4.11,<5"
 ### 安装包发布流程
 
 - 新正式 APK 随 GitHub Release 发布，Git 中只更新版本元数据。部署时从对应 Release 拉包并核验 SHA-256，官网下载和应用内更新继续使用原地址。
+- 0.7.3 起应用启动时会检查 `/api/app/version`，有新版本时弹出更新提示，也可从「我的」手动进入。下载完成后校验 SHA-256 与签名，直接覆盖安装并保留草稿与登录状态。
+
+### 0.7.3 校园地图与拍照定位
+
+- 新增校园地图：支持拖动、缩放和回到当前位置，并展示已确认目击的校园地点。楼栋底稿使用 CMAB 沈阳建筑屋顶数据（CC BY 4.0），校园范围来自 OpenStreetMap（ODbL）。
+- 拍照定位：按下快门时记录时间，并选取取景期间的近期精确位置；提交前可核对楼名、手动选点或填写地点，网页端提供同样的核对流程。
+- 坐标与存储：设备 WGS84 与高德 GCJ-02 坐标统一转换后再落库，目击地点以带坐标系和来源的 JSON 保存；历史照片继续沿用原有的区域和坐标，升级时只新增可空字段。
+- 安卓构建：原生包改用按正式包名和签名绑定的高德 Android Key，发布构建缺少该 Key 时直接失败；启动后主动检查版本并弹出更新入口。
 
 ### 0.7.2 个人主页与邮箱验证
 

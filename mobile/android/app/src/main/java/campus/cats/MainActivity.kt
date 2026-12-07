@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Pets
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -52,6 +53,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.lightColorScheme
@@ -213,8 +215,20 @@ private fun CampusApp(vm: CampusViewModel = viewModel()) {
     val snackbars = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val showMessage: (String) -> Unit = { message -> scope.launch { snackbars.showSnackbar(message) } }
+    val context = LocalContext.current
+    val settings = remember { context.getSharedPreferences("campus_native_settings", 0) }
+    var pendingUpdate by remember { mutableStateOf<JSONObject?>(null) }
     LaunchedEffect(vm.api) {
         runCatching { vm.session() }
+    }
+    LaunchedEffect(vm.api) {
+        if (BuildConfig.APPLICATION_ID != "campus.cats") return@LaunchedEffect
+        val latest = runCatching { vm.api.json("/app/version") }.getOrNull() ?: return@LaunchedEffect
+        val incoming = latest.optLong("version_code")
+        if (incoming > BuildConfig.VERSION_CODE.toLong() &&
+            incoming > settings.getLong("dismissed_update", 0L)) {
+            pendingUpdate = latest
+        }
     }
     LegacyDraftMigration(vm.drafts, vm.legacyOrigin) { showMessage(it) }
     CapturePermissionIntro()
@@ -305,6 +319,25 @@ private fun CampusApp(vm: CampusViewModel = viewModel()) {
                 ReceiptScreen(vm, nav, view.arguments?.getLong("id") ?: 0L)
             }
         }
+    }
+    pendingUpdate?.let { latest ->
+        AlertDialog(
+            onDismissRequest = { pendingUpdate = null },
+            title = { Text("发现新版本 " + latest.optString("version_name")) },
+            text = { Text("可直接在应用内下载并覆盖安装，本机草稿和登录状态会保留。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingUpdate = null
+                    nav.open("updates")
+                }) { Text("立即更新") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    settings.edit().putLong("dismissed_update", latest.optLong("version_code")).apply()
+                    pendingUpdate = null
+                }) { Text("稍后") }
+            }
+        )
     }
 }
 
