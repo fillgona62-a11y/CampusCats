@@ -1,6 +1,6 @@
 {
-  "version_code": 18,
-  "version_name": "0.7.2",
+  "version_code": 19,
+  "version_name": "0.7.3",
   "signer_sha256": "f6d95dbdc18be883f2ba2f8f71c0112ddaa57ac552088ba795460195cce9288e",
-  "apk_sha256": "4e828ca9615f19a741aa5f7c7541f2dac0d6e80bd4799ec68dcaae24098ae2cf"
+  "apk_sha256": "4a1bd388c55154466a942479f5737cd49cf4e3870553c0f76a5091325423143e"
 }
