@@ -22,6 +22,7 @@ from wsgiref.simple_server import WSGIServer, make_server
 import accounts
 import community
 import diagnostics
+import location
 import profiles
 import providers
 import registration
@@ -320,6 +321,8 @@ class App:
             }
         if path == "/api/map/sightings":
             return {"sightings": map_sightings(db, user["id"] if user else None)}
+        if path == "/api/map/places":
+            return location.places()
         if path == "/api/journal":
             return journal_feed(db, user["id"] if user else None)
         if path == "/api/home":
@@ -411,6 +414,8 @@ class App:
                 return detect_photo(read_json(env, 9 * 1024 * 1024))
             return identify(db, read_json(env, 9 * 1024 * 1024), media_dir=self.media,
                             reviewer_uid=user["id"] if user else None)
+        if path == "/api/map/resolve-location":
+            return location.resolve(read_json(env, 2048))
         uid = require(user)
         is_photo = path == "/api/sightings"
         if is_photo:
