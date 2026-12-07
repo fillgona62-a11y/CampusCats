@@ -33,6 +33,43 @@ SYLU_PRESET_AREAS = (
     "北门（汇泉东路）",
     "南门（南屏中路）",
 )
+# Keep the order in sync with backend/sylu_footprints.json, which the Go API exposes.
+SYLU_BUILDING_AREAS = (
+    "教工食堂",
+    "利合宾馆",
+    "科学会堂",
+    "党政办公楼",
+    "信息楼",
+    "校医院",
+    "材料楼",
+    "图书馆",
+    "经管楼",
+    "理学院",
+    "综合楼A区",
+    "综合楼B区",
+    "综合楼C区",
+    "琴湖西侧实验楼",
+    "大学生活动中心",
+    "艺帆馆",
+    "学生食堂",
+    "学生公寓1号楼",
+    "学生公寓2号楼",
+    "学生公寓3号楼",
+    "综合服务中心",
+    "学生公寓4号楼",
+    "学生公寓14号楼",
+    "学生公寓9号楼",
+    "学生公寓10号楼",
+    "学生公寓11号楼",
+    "学生公寓12号楼",
+    "学生公寓5号楼",
+    "学生公寓6号楼",
+    "学生公寓7号楼",
+    "学生公寓15号楼",
+    "学生公寓8号楼",
+    "学生公寓13号楼",
+    "学生公寓16号楼",
+)
 SEX_VALUES = ("unknown", "female", "male")
 NEUTERED_VALUES = ("unknown", "neutered", "intact")
 CARE_VALUES = ("school", "attention", "adopted", "memorial")
@@ -1357,12 +1394,18 @@ def known_areas(db):
         if val and val.casefold() not in seen:
             seen.add(val.casefold())
             extras.append(val)
+    buildings = []
+    for building in SYLU_BUILDING_AREAS:
+        if building.casefold() not in seen:
+            seen.add(building.casefold())
+            buildings.append(building)
     presets = []
     for preset in SYLU_PRESET_AREAS:
         if preset.casefold() not in seen:
             seen.add(preset.casefold())
             presets.append(preset)
-    return {"canonical": canonical, "preset": list(SYLU_PRESET_AREAS), "areas": canonical + extras + presets}
+    return {"canonical": canonical, "preset": list(SYLU_PRESET_AREAS),
+            "areas": canonical + extras + buildings + presets}
 
 
 def manage_areas(db, actor, body):
