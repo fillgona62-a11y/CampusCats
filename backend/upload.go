@@ -38,15 +38,16 @@ type photoPreparation struct {
 	Targets         []photoTarget     `json:"targets"`
 	Media           map[string][]byte `json:"media"`
 	Metadata        struct {
-		RequestID   string   `json:"request_id"`
-		RequestHash string   `json:"request_hash"`
-		Area        string   `json:"area"`
-		Note        string   `json:"note"`
-		Observed    string   `json:"observed_at"`
-		Latitude    *float64 `json:"latitude"`
-		Longitude   *float64 `json:"longitude"`
-		Accuracy    *float64 `json:"location_accuracy"`
-		Suggestions []*int64 `json:"suggestions"`
+		RequestID    string   `json:"request_id"`
+		RequestHash  string   `json:"request_hash"`
+		Area         string   `json:"area"`
+		Note         string   `json:"note"`
+		Observed     string   `json:"observed_at"`
+		Latitude     *float64 `json:"latitude"`
+		Longitude    *float64 `json:"longitude"`
+		Accuracy     *float64 `json:"location_accuracy"`
+		LocationJSON *string  `json:"location_json"`
+		Suggestions  []*int64 `json:"suggestions"`
 	} `json:"metadata"`
 }
 
@@ -118,6 +119,12 @@ func (s *server) persistFrame(ctx context.Context, uid int64, photo *photoPrepar
 	}
 	defer tx.Rollback(ctx)
 	m := photo.Metadata
+	if m.LocationJSON != nil {
+		if loc, ok := decodeLocation([]byte(*m.LocationJSON)); ok {
+			wgs := loc.wgsPoint()
+			m.Longitude, m.Latitude, m.Accuracy = &wgs[0], &wgs[1], loc.Accuracy
+		}
+	}
 	var frame int64
 	var hash string
 	err = tx.QueryRow(ctx, `SELECT id,request_hash FROM frames WHERE user_id=$1 AND request_id=$2`, uid, m.RequestID).Scan(&frame, &hash)
@@ -164,9 +171,9 @@ func (s *server) persistFrame(ctx context.Context, uid int64, photo *photoPrepar
 		m.Observed = time.Now().UTC().Format("2006-01-02T15:04:05+00:00")
 	}
 	err = tx.QueryRow(ctx, `
-		INSERT INTO frames(user_id,request_id,request_hash,image,area,note,observed_at,latitude,longitude,location_accuracy)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id
-	`, uid, m.RequestID, m.RequestHash, photo.Image, m.Area, m.Note, m.Observed, m.Latitude, m.Longitude, m.Accuracy).Scan(&frame)
+		INSERT INTO frames(user_id,request_id,request_hash,image,area,note,observed_at,latitude,longitude,location_accuracy,location_json)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id
+	`, uid, m.RequestID, m.RequestHash, photo.Image, m.Area, m.Note, m.Observed, m.Latitude, m.Longitude, m.Accuracy, m.LocationJSON).Scan(&frame)
 	if err != nil {
 		return 0, err
 	}

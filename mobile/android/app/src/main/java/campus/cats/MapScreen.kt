@@ -1,120 +1,257 @@
 package campus.cats
 
+import android.Manifest
+import android.graphics.Color
 import android.os.Bundle
+import android.view.MotionEvent
+import android.widget.FrameLayout
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation.NavHostController
 import com.amap.api.maps.CameraUpdateFactory
-import com.amap.api.maps.CoordinateConverter
 import com.amap.api.maps.MapsInitializer
 import com.amap.api.maps.TextureMapView
 import com.amap.api.maps.model.LatLng
 import com.amap.api.maps.model.MarkerOptions
+import com.amap.api.maps.model.MyLocationStyle
+import com.amap.api.maps.model.TextOptions
 import org.json.JSONObject
 
+private val campusCenter = LatLng(41.727829, 123.493886)
+
 @Composable
-internal fun MapScreen(vm: CampusViewModel, nav: NavHostController) {
-    val context = LocalContext.current
-    val preferences = remember { context.getSharedPreferences("campus_map_privacy", 0) }
-    var consent by remember { mutableStateOf(preferences.getBoolean("consent_v1", false)) }
-    var asking by rememberSaveable { mutableStateOf(false) }
-    DataPage(vm, "/map/sightings") { data ->
+internal fun MapScreen() {
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        AmapAccess {
+            InteractiveCampusMap(Modifier.weight(1f), showCurrent = true)
+        }
+    }
+}
+
+@Composable
+internal fun ObservationPlace(vm: CampusViewModel, record: JSONObject) {
+    val point = PhotoLocation.read(record)
+    Text(record.text("area").ifBlank { "地点待补充" })
+    if (point != null) {
+        Text(point.summary())
+        AmapAccess {
+            val places by produceState(emptyList<JSONObject>(), vm.api) {
+                value = runCatching { vm.api.json("/map/places").items("places") }.getOrDefault(emptyList())
+            }
+            InteractiveCampusMap(Modifier.height(345.dp), point, places)
+        }
+    }
+}
+
+@Composable
+internal fun SightingScreen(vm: CampusViewModel, nav: NavHostController, catId: Long, sightingId: Long) {
+    DataPage(vm, "/cats/$catId") { data ->
+        val sighting = data.items("sightings").firstOrNull {
+            it.optLong("id") == sightingId && it.text("status") == "confirmed"
+        }
         Page {
-            Heading("校园足迹", "查看已记录的猫咪足迹和所属校园区域。")
-            val pins = data.items("sightings")
-            if (BuildConfig.HAS_AMAP_KEY && consent) {
-                CampusMap(pins) { id -> if (id > 0) nav.open("cat/$id") }
-            } else if (BuildConfig.HAS_AMAP_KEY) {
-                Button(onClick = { asking = true }) { Text("启用高德底图") }
-            } else Panel { Text("此测试包未配置高德 Android Key，可查看下方足迹列表。") }
-            if (pins.isEmpty()) Text("暂时没有附带定位的记录。")
-            pins.forEach { pin ->
-                Panel {
-                    Heading(pin.text("cat_name").ifBlank { "待确认的目击" }, pin.text("area"))
-                    Text(campusTime(pin.text("observed_at")))
-                    val id = pin.optLong("cat_id")
-                    if (id > 0) TextButton(onClick = { nav.open("cat/$id") }) { Text("查看猫咪档案") }
-                }
+            if (sighting == null) Text("这条目击已撤回或暂不可用。")
+            else {
+                Heading(data.optJSONObject("cat")?.text("name").orEmpty(), campusTime(sighting.text("observed_at")))
+                CampusPhoto(vm, sighting.text("photo_url"), "目击照片", Modifier.height(220.dp))
+                ObservationPlace(vm, sighting)
+                if (sighting.text("note").isNotBlank()) Text(sighting.text("note"))
+                TextButton(onClick = { nav.popBackStack() }) { Text("回到猫咪档案") }
             }
         }
     }
-    if (asking) AlertDialog(
-        onDismissRequest = { asking = false },
-        title = { Text("启用高德地图") },
-        text = { Text("地图底图由高德地图 Android SDK 提供。启用后，SDK 会联网加载底图。") },
-        confirmButton = {
-            TextButton(onClick = {
-                preferences.edit().putBoolean("consent_v1", true).apply()
-                consent = true
-                asking = false
-            }) { Text("同意并启用") }
+}
+
+@Composable
+internal fun LocationPicker(initial: PhotoLocation?, dismiss: () -> Unit, selected: (PhotoLocation) -> Unit) {
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("选择目击位置") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("拖动地图，把目击位置对准中心。")
+                AmapAccess {
+                    InteractiveCampusMap(Modifier.height(320.dp), initial, pick = selected)
+                }
+            }
         },
-        dismissButton = { TextButton(onClick = { asking = false }) { Text("取消") } }
+        confirmButton = { TextButton(onClick = dismiss) { Text("取消") } }
     )
 }
 
 @Composable
-private fun CampusMap(pins: List<JSONObject>, openCat: (Long) -> Unit) {
+private fun AmapAccess(content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember(context) { context.mapPrivacy() }
+    var consent by remember(prefs) { mutableStateOf(prefs.getBoolean(MAP_CONSENT, false)) }
+    var ask by rememberSaveable { mutableStateOf(false) }
+    when {
+        !BuildConfig.HAS_AMAP_KEY -> Text("此安装包未启用高德地图。")
+        consent -> content()
+        else -> Button(onClick = { ask = true }) { Text("启用高德地图") }
+    }
+    if (ask) AlertDialog(
+        onDismissRequest = { ask = false },
+        title = { Text("启用高德地图") },
+        text = { Text(MAP_PRIVACY_TEXT) },
+        confirmButton = {
+            TextButton(onClick = {
+                prefs.edit().putBoolean(MAP_CONSENT, true).apply()
+                consent = true
+                ask = false
+            }) { Text("同意并启用") }
+        },
+        dismissButton = { TextButton(onClick = { ask = false }) { Text("取消") } }
+    )
+}
+
+@Composable
+private fun InteractiveCampusMap(
+    modifier: Modifier,
+    point: PhotoLocation? = null,
+    places: List<JSONObject> = emptyList(),
+    showCurrent: Boolean = false,
+    pick: ((PhotoLocation) -> Unit)? = null,
+) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
-    val mapView = remember {
+    val view = remember(context) {
         MapsInitializer.updatePrivacyShow(context.applicationContext, true, true)
         MapsInitializer.updatePrivacyAgree(context.applicationContext, true)
         TextureMapView(context).apply { onCreate(Bundle()) }
     }
-    DisposableEffect(mapView, owner) {
-        if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) mapView.onResume()
-        val watcher = LifecycleEventObserver { _, event ->
+    val cameraPoint = remember(point, context) { point?.mapPoint(context) ?: campusCenter }
+    val zoom = if (point != null || pick != null) 18f else 16f
+    LaunchedEffect(view, cameraPoint, pick != null) {
+        view.map.clear()
+        view.map.uiSettings.isZoomControlsEnabled = true
+        view.map.uiSettings.isScaleControlsEnabled = true
+        view.map.uiSettings.isMyLocationButtonEnabled = false
+        view.map.moveCamera(CameraUpdateFactory.newLatLngZoom(cameraPoint, zoom))
+        if (point != null && pick == null) view.map.addMarker(MarkerOptions().position(cameraPoint).title("目击位置"))
+    }
+    LaunchedEffect(view, places, point) {
+        if (point == null || pick != null) return@LaunchedEffect
+        places.forEach { place ->
+            val label = PhotoLocation.read(place)?.copy(crs = "GCJ02") ?: return@forEach
+            if (kotlin.math.abs(label.latitude - cameraPoint.latitude) < .002 &&
+                kotlin.math.abs(label.longitude - cameraPoint.longitude) < .0025) {
+                val name = place.text("name") + if (place.optBoolean("estimated")) "（参考）" else ""
+                view.map.addText(TextOptions().position(label.mapPoint(context)).text(name)
+                    .fontSize(23).fontColor(Color.rgb(26, 57, 43)).backgroundColor(Color.argb(225, 255, 255, 255)))
+            }
+        }
+    }
+    var permitted by remember { mutableStateOf(context.permitted(Manifest.permission.ACCESS_FINE_LOCATION)) }
+    var locating by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        permitted = context.permitted(Manifest.permission.ACCESS_FINE_LOCATION)
+        if (permitted) locating = true else message = "开启精确位置权限后可定位。"
+    }
+    DisposableEffect(view, owner) {
+        if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) view.onResume()
+        val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> mapView.onResume()
-                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
+                Lifecycle.Event.ON_RESUME -> {
+                    permitted = context.permitted(Manifest.permission.ACCESS_FINE_LOCATION)
+                    view.onResume()
+                }
+                Lifecycle.Event.ON_PAUSE -> view.onPause()
                 else -> Unit
             }
         }
-        owner.lifecycle.addObserver(watcher)
+        owner.lifecycle.addObserver(observer)
         onDispose {
-            owner.lifecycle.removeObserver(watcher)
-            if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) mapView.onPause()
-            mapView.onDestroy()
+            owner.lifecycle.removeObserver(observer)
+            view.map.isMyLocationEnabled = false
+            if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) view.onPause()
+            view.onDestroy()
         }
     }
-    val onCat by androidx.compose.runtime.rememberUpdatedState(openCat)
-    androidx.compose.runtime.LaunchedEffect(mapView, pins) {
-        val map = mapView.map
-        map.clear()
-        val converter = CoordinateConverter(context).from(CoordinateConverter.CoordType.GPS)
-        pins.forEach { pin ->
-            val latitude = pin.optDouble("latitude")
-            val longitude = pin.optDouble("longitude")
-            if (latitude in -90.0..90.0 && longitude in -180.0..180.0) {
-                val point = converter.coord(LatLng(latitude, longitude)).convert()
-                map.addMarker(MarkerOptions().position(point)
-                    .title(pin.text("cat_name").ifBlank { "待确认的目击" })
-                    .snippet(pin.text("area"))).setObject(pin.optLong("cat_id"))
+    LaunchedEffect(view, permitted, showCurrent) {
+        if (showCurrent) {
+            view.map.setMyLocationStyle(MyLocationStyle().myLocationType(MyLocationStyle.LOCATION_TYPE_LOCATION_ROTATE_NO_CENTER))
+            view.map.isMyLocationEnabled = permitted
+        }
+    }
+    LaunchedEffect(view, locating) {
+        if (locating) {
+            val fix = freshFix(context)
+            if (fix == null) message = "暂时无法取得精确位置。"
+            else {
+                message = ""
+                view.map.animateCamera(CameraUpdateFactory.newLatLngZoom(fix.mapPoint(context), 18f))
+            }
+            locating = false
+        }
+    }
+    Box(modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))) {
+        AndroidView(factory = {
+            object : FrameLayout(it) {
+                override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> parent?.requestDisallowInterceptTouchEvent(true)
+                        MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> parent?.requestDisallowInterceptTouchEvent(false)
+                    }
+                    return super.dispatchTouchEvent(event)
+                }
+            }.apply { addView(view, FrameLayout.LayoutParams(-1, -1)) }
+        }, modifier = Modifier.fillMaxSize())
+        if (pick != null) Text("＋", Modifier.align(Alignment.Center), fontSize = 27.sp)
+        if (point != null || showCurrent || pick != null) {
+            Button(modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 30.dp), onClick = {
+                when {
+                    pick != null -> {
+                        val center = view.map.cameraPosition.target
+                        pick(PhotoLocation(center.latitude, center.longitude, "GCJ02", "manual"))
+                    }
+                    showCurrent -> {
+                        message = ""
+                        if (permitted) locating = true else permissions.launch(locationPermissions)
+                    }
+                    else -> view.map.animateCamera(CameraUpdateFactory.newLatLngZoom(cameraPoint, zoom))
+                }
+            }) {
+                Text(when {
+                    pick != null -> "采用中心位置"
+                    locating -> "定位中…"
+                    showCurrent -> "我的位置"
+                    else -> "回到目击点"
+                })
             }
         }
-        map.setOnInfoWindowClickListener { marker -> (marker.getObject() as? Long)?.let(onCat) }
-        map.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(41.727829, 123.493886), 16f))
+        if (message.isNotBlank()) Text(message, Modifier.align(Alignment.TopCenter).padding(10.dp))
     }
-    AndroidView(factory = { mapView }, modifier = Modifier.fillMaxWidth().height(335.dp)
-        .clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp)))
 }

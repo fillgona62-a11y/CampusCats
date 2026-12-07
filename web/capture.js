@@ -1,5 +1,11 @@
 import { api, back, busy, esc, head, icon, img, notice } from './ui.js';
-import { locateAccurate, nearestSyluLandmark, reverseGeocodeAmap } from './campus-map.js';
+import { bestAt, chooseMapPoint, locateAccurate, locationSummary, locationUpload, pointFrom, watchFixes } from './campus-map.js';
+const campusMinute = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+const dateField = date => campusMinute.format(date).replace(' ', 'T');
+
 const maximumSide = 1600;
 const fullBox = [0, 0, 1, 1];
 const canvas = (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h });
@@ -120,8 +126,8 @@ export function capturePage(main, onSuccess, {saveLocal, draft, reference, looku
     <div class="mark-tools"><button type="button" class="btn light" id="mark-toggle" aria-pressed="false" aria-controls="stage">框选同框猫</button><button type="button" class="btn ghost" id="undo" hidden>撤销上一框</button></div>
     <p id="mark-help" class="hint" aria-live="polite"></p>
     <div class="advice" id="quality" role="status"></div><button type="button" class="btn light" id="identify">${icon('search')}照片查查 · 查重与花色识别</button>
-    <p id="lookup-status" role="status" class="hint"></p><div id="results" aria-live="polite"></div><div id="record-fields" ${lookupOnly ? 'hidden inert' : ''}><hr class="divider"><h2>补充目击信息</h2><label class="field"><span>校园区域</span><input name="area" list="capture-areas" required maxlength="60" placeholder="例如，琴园绿地"><small>填写校园区域即可。</small></label><div class="actions" style="margin:-4px 0 10px"><button type="button" class="btn ghost" id="locate-btn">${icon('pin')}定位当前位置</button><span id="geo-status" class="hint" style="margin:0">定位可用于关联出没地点。</span></div><datalist id="capture-areas"></datalist>
-    <label class="field"><span>目击时间</span><input type="datetime-local" name="observed" required></label>
+    <p id="lookup-status" role="status" class="hint"></p><div id="results" aria-live="polite"></div><div id="record-fields" ${lookupOnly ? 'hidden inert' : ''}><hr class="divider"><h2>补充目击信息</h2><label class="field"><span>校园区域</span><input name="area" list="capture-areas" required maxlength="60" placeholder="例如，琴园绿地"><small>填写校园区域即可。</small></label><div class="actions" style="margin:-4px 0 10px"><button type="button" class="btn ghost" id="locate-btn">仍在原地，重新定位</button><button type="button" class="btn ghost" id="pick-location">地图选点</button><button type="button" class="btn ghost" id="remove-location" hidden>移除坐标</button></div><p id="geo-status" class="hint" role="status"></p><div id="geo-candidates" class="actions"></div><datalist id="capture-areas"></datalist>
+    <label class="field"><span>目击时间（北京时间）</span><input type="datetime-local" name="observed" required></label>
     <label class="field"><span>留一句观察 <small>选填</small></span><textarea name="note" maxlength="800" rows="3" placeholder="它当时在做什么？"></textarea></label>
     <p class="form-error" role="alert"></p><div class="journal-dock"><button type="submit" class="btn">${saveLocal ? '保存到本机' : icon('book') + '预览投稿'}</button></div></div></form>
     ${lookupOnly || saveLocal ? '' : `<dialog class="record-preview" aria-labelledby="record-preview-title">
@@ -131,56 +137,85 @@ export function capturePage(main, onSuccess, {saveLocal, draft, reference, looku
     </dialog>`}</div>`;
     const $ = selector => main.querySelector(selector), form = $('#capture-form'), stage = $('#stage'), marks = $('#marks'), video = $('#viewfinder');
     const consent = $('#use-cloud');
-    const now = new Date();
-    form.elements.observed.value = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-    const prefillArea = sessionStorage.getItem('campuscats:prefill-area');
-    if (prefillArea) {
-        sessionStorage.removeItem('campuscats:prefill-area');
-        if (!draft?.area) form.elements.area.value = prefillArea;
-    }
     let stream = null, monitor = null, disposed = false, photo = '', frame = null, boxes = [], start = null, requestId = newRequestId(), revision = 0, acquire = 0, fileVersion = 0;
-    let gps = Number.isFinite(draft?.latitude) && Number.isFinite(draft?.longitude) ? {
-        latitude: draft.latitude, longitude: draft.longitude, location_accuracy: draft.location_accuracy
-    } : null;
-    let areaManuallyEdited = Boolean(draft?.area);
+    let gps = null, observedAt = null, observedField = '';
+    let geoVersion = 0, areaEdit = 0, geoRequest = null, closePicker = null, stopFixWatch = null;
+    const fixSamples = [], geoEl = $('#geo-status'), suggested = $('#geo-candidates');
     let pendingDecision = null;
-    async function requestLocation(force = false) {
-        if (lookupOnly || disposed) return;
-        const geoEl = $('#geo-status');
-        if (gps && !force) return;
-        if (geoEl) geoEl.textContent = '正在高精度定位…';
+
+    function displayPoint() {
+        $('#remove-location').hidden = !gps;
+        geoEl.textContent = gps ? locationSummary(gps) : '请输入拍摄地点，或在地图上选点。';
+    }
+
+    async function applyPoint(point) {
+        gps = point;
+        requestId = newRequestId();
+        const version = ++geoVersion, editAtRequest = areaEdit;
+        suggested.replaceChildren();
+        displayPoint();
         try {
-            const loc = await locateAccurate({ timeout: 10000 });
-            if (disposed) return;
-            const acc = loc.accuracy || 0;
-            gps = { latitude: loc.wgsLat, longitude: loc.wgsLng, location_accuracy: acc };
-            const amapAddr = loc.address || await reverseGeocodeAmap(loc.gcjLat, loc.gcjLng, true).catch(() => null);
-            if (disposed) return;
-            const lm = nearestSyluLandmark(loc.gcjLat, loc.gcjLng, true);
-            const bestName = amapAddr || lm?.name || '';
-            if (bestName && !areaManuallyEdited && (!form.elements.area.value.trim() || force)) {
-                form.elements.area.value = bestName;
+            const result = await api('/map/resolve-location', point);
+            if (disposed || version !== geoVersion || areaEdit !== editAtRequest) return;
+            if (result.area) form.elements.area.value = result.area;
+            else if (result.confidence === 'outside') form.elements.area.value = '';
+            const messages = {
+                approximate: '误差较大，请补充实际地点。',
+                ambiguous: '附近有多个候选，请选楼名或修正地图位置。',
+                outside: '坐标在校区范围外，请填写实际地点。',
+                confirm: '教学区分界为估计，请确认楼区。',
+            };
+            if (messages[result.confidence]) geoEl.textContent += '。' + messages[result.confidence];
+            for (const name of result.candidates || []) {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'btn ghost';
+                button.textContent = name + '附近';
+                button.onclick = () => {
+                    form.elements.area.value = button.textContent;
+                    areaEdit++;
+                    requestId = newRequestId();
+                };
+                suggested.append(button);
             }
-            if (geoEl) {
-                const accTxt = acc ? `（误差约 ${acc}m）` : '';
-                geoEl.textContent = amapAddr
-                    ? `高德精准定位：${amapAddr}${accTxt}`
-                    : lm
-                        ? `已关联位置：${lm.name}（约 ${lm.distanceMeters}m${acc ? `，误差 ${acc}m` : ''}）`
-                        : `已记录坐标：${loc.wgsLat.toFixed(4)}, ${loc.wgsLng.toFixed(4)}${accTxt}，请补充区域名`;
-            }
-        } catch (err) {
-            if (disposed || !geoEl) return;
-            geoEl.textContent = err?.code === 1
-                ? '未授予位置权限，请手动选择校园区域。'
-                : '定位超时或信号弱，请到开阔处重试或手动选择校园区域。';
+            requestId = newRequestId();
+        } catch {
+            if (!disposed && version === geoVersion) geoEl.textContent += '。可手动补充附近楼名和方向。';
         }
+    }
+
+    async function requestLocation() {
+        if (lookupOnly || disposed || !photo) return;
+        geoRequest?.abort();
+        const request = new AbortController();
+        geoRequest = request;
+        geoEl.textContent = '正在高精度定位…';
+        try {
+            const fix = await locateAccurate({ signal: request.signal });
+            if (!disposed && geoRequest === request) await applyPoint(fix);
+        } catch (error) {
+            if (disposed || geoRequest !== request || error.name === 'AbortError') return;
+            displayPoint();
+            geoEl.textContent += error.code === 1 ? ' 位置权限未开启。' : ' 暂时无法取得精确定位。';
+        }
+    }
+
+    function resetPlace() {
+        geoRequest?.abort();
+        geoRequest = null;
+        geoVersion++;
+        gps = null;
+        suggested.replaceChildren();
+        displayPoint();
     }
     let drawing = false, pointerId = null;
     const targets = () => boxes.length ? boxes : [fullBox];
     function stopCamera() {
         acquire++;
         clearInterval(monitor);
+        stopFixWatch?.();
+        stopFixWatch = null;
+        fixSamples.length = 0;
         stream?.getTracks().forEach(t => t.stop());
         stream = null;
         video.srcObject = null;
@@ -223,7 +258,12 @@ export function capturePage(main, onSuccess, {saveLocal, draft, reference, looku
     function autoDetectAndIdentify(version) {
         if (!disposed && version === revision && consent?.checked) return identify('auto');
     }
-    function useFrame(next) {
+    function useFrame(next, capturedAt = null, fix = null) {
+        resetPlace();
+        form.elements.area.value = '';
+        observedAt = capturedAt;
+        observedField = capturedAt ? dateField(capturedAt) : '';
+        form.elements.observed.value = observedField;
         frame = next;
         photo = frame.toDataURL('image/jpeg', .86);
         boxes = [];
@@ -232,7 +272,10 @@ export function capturePage(main, onSuccess, {saveLocal, draft, reference, looku
         form.hidden = false;
         $('#file-error').textContent = '';
         update();
-        requestLocation();
+        if (fix) void applyPoint(fix);
+        else if (!lookupOnly) geoEl.textContent = capturedAt
+            ? '拍摄时未取得精确位置，可在原地重试或地图选点。'
+            : '请补充原拍摄时间与地点。';
     }
     function refCaption(cat) {
         const breed = cat.breed_status === 'verified' ? ` · ${esc(cat.breed)}（已核验）` : '';
@@ -355,8 +398,14 @@ export function capturePage(main, onSuccess, {saveLocal, draft, reference, looku
     }
     $('#identify').onclick = () => identify(boxes.length ? 'manual' : 'auto');
     if (saveLocal) $('#identify').hidden = true;
-    $('#locate-btn')?.addEventListener('click', () => requestLocation(true));
-    form.elements.area?.addEventListener('input', () => { areaManuallyEdited = true; });
+    $('#locate-btn').onclick = requestLocation;
+    $('#pick-location').onclick = () => {
+        closePicker?.();
+        geoRequest?.abort();
+        closePicker = chooseMapPoint(gps, applyPoint);
+    };
+    $('#remove-location').onclick = () => { resetPlace(); requestId = newRequestId(); };
+    form.elements.area.addEventListener('input', () => { areaEdit++; });
     const point = e => {
         const r = stage.getBoundingClientRect();
         return [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))];
@@ -428,7 +477,6 @@ export function capturePage(main, onSuccess, {saveLocal, draft, reference, looku
             return;
         }
         const button = e.currentTarget;
-        requestLocation();
         await busy(button, async () => {
             stopCamera();
             const attempt = ++acquire;
@@ -444,6 +492,10 @@ export function capturePage(main, onSuccess, {saveLocal, draft, reference, looku
                 await video.play();
                 $('#file-error').textContent = '';
                 $('#native-fallback').hidden = true;
+                if (!lookupOnly) stopFixWatch = watchFixes(fix => {
+                    if (fixSamples.length >= 16) fixSamples.shift();
+                    fixSamples.push(fix);
+                });
                 const tick = () => {
                     if (video.readyState < 2)
                         return;
@@ -469,7 +521,8 @@ export function capturePage(main, onSuccess, {saveLocal, draft, reference, looku
         }
         fileVersion++;
         const curRev = revision + 1;
-        useFrame(bitmapFrame(video, video.videoWidth, video.videoHeight));
+        const capturedAt = new Date();
+        useFrame(bitmapFrame(video, video.videoWidth, video.videoHeight), capturedAt, bestAt(fixSamples, capturedAt));
         stopCamera();
         await autoDetectAndIdentify(curRev);
     };
@@ -483,7 +536,8 @@ export function capturePage(main, onSuccess, {saveLocal, draft, reference, looku
         const submit = form.querySelector('[type=submit]');
         busy(submit, async () => {
             if (!frame || !photo) throw new Error('请先拍照或选取照片。');
-            const observed = new Date(form.elements.observed.value);
+            const entered = form.elements.observed.value;
+            const observed = observedAt && entered === observedField ? observedAt : new Date(entered + ':00+08:00');
             if (Number.isNaN(observed.valueOf()) || observed.getTime() > Date.now() + 60000)
                 throw new Error('请选择已经发生的目击时间。');
             if (!form.elements.area.value.trim())
@@ -492,7 +546,7 @@ export function capturePage(main, onSuccess, {saveLocal, draft, reference, looku
             const payload = {
                 photo, boxes: selectedBoxes, area: form.elements.area.value.trim(), note: form.elements.note.value.trim(), request_id: requestId, observed_at: observed.toISOString(),
                 ...(!saveLocal ? {community: true, automatic: true, cloud_photo: consent.checked} : {}),
-                ...(gps ? { latitude: gps.latitude, longitude: gps.longitude, location_accuracy: gps.location_accuracy } : {})
+                ...(gps ? locationUpload(gps) : {})
             };
             if (saveLocal) {
                 const result = await saveLocal(payload);
@@ -508,7 +562,7 @@ export function capturePage(main, onSuccess, {saveLocal, draft, reference, looku
                 <dl><div><dt>目击时间</dt><dd>${esc(when)}</dd></div>
                 <div><dt>校园区域</dt><dd>${esc(payload.area)}</dd></div></dl>
                 ${payload.note ? `<p class="record-preview-note">${esc(payload.note)}</p>` : ''}
-                <p class="hint">身份确认后，目击会出现在校园日记。${payload.cloud_photo ? '身份概率最高的结论超过 60% 时自动处理，其余进入 24 小时投票。' : '本次未开启云端识别，猫咪裁图会发到论坛供注册用户投票，投票持续 24 小时。'}${gps ? '本次记录附有定位，确认后可能在地图显示。' : ''}</p>`;
+                <p class="hint">身份确认后，目击会出现在校园日记。${payload.cloud_photo ? '身份概率最高的结论超过 60% 时自动处理，其余进入 24 小时投票。' : '本次未开启云端识别，猫咪裁图会发到论坛供注册用户投票，投票持续 24 小时。'}${payload.location ? '身份确认后，详情将显示这里的目击点。' : ''}</p>`;
             dialog.querySelector('.form-error').textContent = '';
             close.onclick = () => dialog.close();
             dialog.oncancel = event => { if (confirm.disabled) event.preventDefault(); };
@@ -540,8 +594,12 @@ export function capturePage(main, onSuccess, {saveLocal, draft, reference, looku
             form.elements.note.value = draft.note;
             const seen = new Date(draft.observed_at);
             if (!Number.isNaN(seen.valueOf())) {
-                form.elements.observed.value = new Date(seen - seen.getTimezoneOffset() * 60000).toISOString().slice(0,16);
+                observedAt = seen;
+                observedField = dateField(seen);
+                form.elements.observed.value = observedField;
             }
+            gps = pointFrom(draft);
+            displayPoint();
             requestId = draft.request_id || requestId;
             if (consent?.checked) identify(boxes.length ? 'manual' : 'auto');
         };
@@ -549,6 +607,8 @@ export function capturePage(main, onSuccess, {saveLocal, draft, reference, looku
     }
     return () => {
         disposed = true;
+        geoRequest?.abort();
+        closePicker?.();
         stopCamera();
     };
 }

@@ -1,4 +1,5 @@
 import { api, back, btn, busy, esc, icon, img } from './ui.js';
+import { mountSightingMap, sightingMapMarkup } from './campus-map.js';
 
 const timeZone = 'Asia/Shanghai';
 const dayKey = new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -98,14 +99,17 @@ export function diaryPage(main, { cat, sightings }, session, selected) {
     const favorite = typeof cat.saved === 'boolean'
         ? `<button type="button" class="journal-save" aria-pressed="${cat.saved}"></button>`
         : !session ? `<a class="journal-save" href="#login/journal/${id}">登录后收藏</a>` : '';
-    const timeline = sightings.filter(s => s.status === 'confirmed').map(s => {
+    const confirmed = sightings.filter(s => s.status === 'confirmed');
+    const active = confirmed.find(s => Number(s.id) === selected) ?? confirmed[0];
+    const timeline = confirmed.map(s => {
         const when = new Date(s.observed_at);
         return `<li id="journal-entry-${Number(s.id)}" ${Number(s.id) === selected ? 'class="selected-entry"' : ''}>
             <div class="journal-when"><time datetime="${esc(s.observed_at)}">${dayLabel.format(when)}</time>
             <span>${clock.format(when)}</span></div>
             ${photo(s, 'crop')}
             ${s.note ? `<p>${esc(s.note)}</p>` : ''}
-            ${s.area ? `<small>${icon('pin')}${esc(s.area)}</small>` : ''}</li>`;
+            ${s.area ? `<small>${icon('pin')}${esc(s.area)}</small>` : ''}
+            ${s === active ? sightingMapMarkup(s) : `<a class="link" href="${diaryLink(s)}">查看目击详情</a>`}</li>`;
     }).join('');
     main.innerHTML = `<div class="journal-layout journal-detail">
         <div class="journal-topline">${back('#home', '校园日记')}<a class="link" href="#cat/${id}">查看档案 ${icon('chevron')}</a></div>
@@ -120,6 +124,7 @@ export function diaryPage(main, { cat, sightings }, session, selected) {
         </section>
         ${journalDock('#record/' + id, '我也遇见它了')}
     </div>`;
+    const cleanup = mountSightingMap(main.querySelector('.sighting-map'), active);
     const button = main.querySelector('button.journal-save');
     if (button) {
         const show = saved => {
@@ -132,4 +137,5 @@ export function diaryPage(main, { cat, sightings }, session, selected) {
             show(result.saved);
         });
     }
+    return cleanup;
 }

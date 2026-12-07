@@ -1,3 +1,4 @@
+import { mountSightingMap, sightingMapMarkup } from './campus-map.js';
 import { back, btn, busy, date, empty, esc, head, icon, img, status } from './ui.js';
 import { drawQr, fitText } from './qrcode.js';
 
@@ -30,6 +31,10 @@ export function albumPage(main, data) {
     const all = albumCats(data.visits, '');
     const places = [...new Set(data.visits.map(visit => visit.area))];
     const total = Number(data.campus_total);
+    const when = new Date(frame.observed_at);
+    const time = Number.isNaN(when.valueOf()) ? '' : when.toLocaleTimeString('zh-CN', {
+        timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+    });
     main.innerHTML = `<div class="narrow">${back('#me', '返回我的手记')}
         <section class="album-cover"><div><h1>我的猫册</h1><p>校园已建档 ${total} 只，你遇见了 <strong>${all.length}</strong> 只。</p>
         ${total ? `<progress value="${all.length}" max="${total}" aria-label="我遇见的校园猫"></progress>` : ''}
@@ -91,8 +96,13 @@ async function renderSouvenir(sighting, frame, element) {
 }
 
 export function encounterPage(main, frame, selectedId) {
+    const when = new Date(frame.observed_at);
+    const time = Number.isNaN(when.valueOf()) ? '' : when.toLocaleTimeString('zh-CN', {
+        timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+    });
     main.innerHTML = `<div class="narrow">${back('#me', '返回我的手记')}
-        ${head('这次相遇', date(frame.observed_at) + ' · ' + frame.area)}
+        ${head('这次相遇', [date(frame.observed_at), time, frame.area].filter(Boolean).join(' · '))}
+        ${sightingMapMarkup(frame)}
         <div class="stack">${frame.sightings.map((s, index) => {
             const confirmed = s.status === 'confirmed';
             const title = confirmed ? s.cat_name : (s.status === 'pending' ? '等待辨认' : '未采纳的目击');
@@ -108,4 +118,5 @@ export function encounterPage(main, frame, selectedId) {
         button.onclick = () => busy(button, () => renderSouvenir(frame.sightings[Number(button.dataset.souvenir)], frame, button.parentElement.nextElementSibling));
     });
     if (selectedId && frame.sightings.length > 1) document.getElementById('encounter-cat-' + selectedId)?.focus();
+    return mountSightingMap(main.querySelector('.sighting-map'), frame);
 }

@@ -63,6 +63,7 @@ def migrate(db):
         ("latitude", "REAL"),
         ("longitude", "REAL"),
         ("location_accuracy", "REAL"),
+        ("location_json", "TEXT"),
     ):
         if col not in existing_frames:
             db.execute(f"ALTER TABLE frames ADD COLUMN {col} {spec}")
@@ -181,7 +182,7 @@ SIGHTING_QUERY = """
  SELECT s.id,s.box,s.analysis,s.status,s.cat_id,s.suggested_cat_id,c.name AS cat_name,
         CASE WHEN a.sighting_id IS NOT NULL OR CAST(json_extract(s.analysis,'$.machine_linked') AS TEXT)='1' THEN 'automatic'
              WHEN s.status='confirmed' THEN 'reviewed' END AS identity_source,
-        f.id AS frame_id,f.observed_at,f.area,f.note,f.latitude,f.longitude,f.location_accuracy
+        f.id AS frame_id,f.observed_at,f.area,f.note,f.latitude,f.longitude,f.location_accuracy,f.location_json
  FROM sightings s JOIN frames f ON f.id=s.frame_id LEFT JOIN cats c ON c.id=s.cat_id
  LEFT JOIN auto_identity a ON a.sighting_id=s.id
 """
@@ -782,7 +783,7 @@ def serialize(db, rows, *, private=False):
     result = []
     refs = None
     for raw in rows:
-        sighting = dict(raw)
+        sighting = add_location(dict(raw))
         frame_id = sighting["frame_id"]
         analysis = json.loads(sighting.pop("analysis"))
         sighting["box"] = json.loads(sighting["box"])
@@ -855,6 +856,49 @@ def _recognize_upload(db, media_dir, uid, photo, boxes, area, targets, cloud_all
     return _identify_boxes(boxes, recognize, cloud_ready), before
 
 
+def validated_location(value):
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise Problem("定位格式无效。")
+    lat, lng = value.get("latitude"), value.get("longitude")
+    crs, source = value.get("crs"), value.get("source")
+    accuracy, measured = value.get("accuracy_m"), value.get("measured_at")
+    if (type(lat) not in (int, float) or type(lng) not in (int, float)
+            or not (-90 <= lat <= 90 and -180 <= lng <= 180)
+            or crs not in ("WGS84", "GCJ02")
+            or source not in ("amap", "device", "browser", "manual", "legacy")):
+        raise Problem("定位坐标或来源无效。")
+    if accuracy is not None and (type(accuracy) not in (int, float) or not 0 < accuracy <= 10000):
+        raise Problem("定位误差无效。")
+    location = {"latitude": float(lat), "longitude": float(lng), "crs": crs, "source": source}
+    if source in ("amap", "device", "browser"):
+        try:
+            stamp = datetime.fromisoformat(measured.replace("Z", "+00:00"))
+            if accuracy is None or stamp.tzinfo is None or stamp > datetime.now(timezone.utc) + timedelta(minutes=5):
+                raise ValueError
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            raise Problem("定位测量时间无效。") from None
+        location["measured_at"] = stamp.astimezone(timezone.utc).isoformat()
+    elif measured is not None:
+        raise Problem("手动选择的地点不需要测量时间。")
+    if accuracy is not None:
+        location["accuracy_m"] = float(accuracy)
+    return location
+
+
+def add_location(record):
+    stored = record.pop("location_json", None)
+    if stored:
+        record["location"] = json.loads(stored)
+    elif record.get("latitude") is not None and record.get("longitude") is not None:
+        record["location"] = {
+            "latitude": record["latitude"], "longitude": record["longitude"],
+            "crs": "WGS84", "source": "legacy", "accuracy_m": record.get("location_accuracy"),
+        }
+    return record
+
+
 def validate_upload(body):
     server_decision = "cloud_photo" in body
     cloud_allowed = body.get("cloud_photo") is True
@@ -884,6 +928,11 @@ def validate_upload(body):
                 acc = None
     else:
         acc = None
+    location = validated_location(body.get("location"))
+    if location is not None:
+        if location["crs"] == "WGS84":
+            lat, lng = location["latitude"], location["longitude"]
+        acc = location.get("accuracy_m") if lat is not None else None
     boxes = validate_boxes(body.get("boxes"))
     suggestions = body.get("suggested_cat_ids", [None]*len(boxes))
     if not isinstance(suggestions,list) or len(suggestions)!=len(boxes):
@@ -910,10 +959,13 @@ def validate_upload(body):
         fingerprint_fields.append("community")
     if server_decision:
         fingerprint_fields.append({"cloud_photo": cloud_allowed})
+    if location is not None:
+        fingerprint_fields.append(location)
     fingerprint = hashlib.sha256(json.dumps(fingerprint_fields, separators=(",", ":")).encode()).hexdigest()
     return {
         "request_id": key, "request_hash": fingerprint, "area": area, "note": note,
         "latitude": lat, "longitude": lng, "location_accuracy": acc, "boxes": boxes,
+        "location_json": json.dumps(location, separators=(",", ":")) if location is not None else None,
         "suggestions": suggestions, "selected": selected, "automatic": automatic,
         "observed_at": observed, "server_decision": server_decision, "cloud_allowed": cloud_allowed,
         "publish_to_forum": publish_to_forum,
@@ -1005,9 +1057,10 @@ def upload(db, media_dir, uid, body):
                     created = save_media(media_dir, media)
                     snapshot_current = server_decision and decision_snapshot == _ref_cache_key(db)
                     frame_id = db.execute("""
-                        INSERT INTO frames(user_id,request_id,request_hash,image,area,note,observed_at,latitude,longitude,location_accuracy)
-                        VALUES(?,?,?,?,?,?,?,?,?,?) RETURNING id""",
-                                          (uid, key, fingerprint, filename, area, note, observed or iso(), lat, lng, acc)).fetchone()[0]
+                        INSERT INTO frames(user_id,request_id,request_hash,image,area,note,observed_at,latitude,longitude,location_accuracy,location_json)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
+                                          (uid, key, fingerprint, filename, area, note, observed or iso(), lat, lng, acc,
+                                           upload_data["location_json"])).fetchone()[0]
                     current_refs = set()
                     if proposed and ref_revision == revision(db):
                         current_refs = {ref["_reference_id"] for _, ref in references(db)}
@@ -1349,7 +1402,7 @@ def personal_album(db, uid):
 
 
 def encounter_receipt(db, uid, frame_id):
-    frame = one(db, "SELECT area,observed_at FROM frames WHERE id=? AND user_id=?", frame_id, uid)
+    frame = one(db, "SELECT area,observed_at,latitude,longitude,location_accuracy,location_json FROM frames WHERE id=? AND user_id=?", frame_id, uid)
     rows = db.execute("""
         SELECT s.id,s.status,s.cat_id,c.name AS cat_name,
                CAST((a.sighting_id IS NOT NULL OR COALESCE(CAST(json_extract(s.analysis,'$.machine_linked') AS TEXT),'0')='1')
@@ -1362,7 +1415,7 @@ def encounter_receipt(db, uid, frame_id):
         LEFT JOIN auto_identity a ON a.sighting_id=s.id
         WHERE s.frame_id=? ORDER BY s.id
     """, (uid, frame["observed_at"], frame_id))
-    return dict(frame, sightings=[dict(row) for row in rows])
+    return add_location(dict(frame, sightings=[dict(row) for row in rows]))
 
 
 def reunions(db, uid):

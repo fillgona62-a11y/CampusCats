@@ -128,6 +128,10 @@ jobs:
             echo "::error::Configure ANDROID_KEYSTORE_BASE64 with the existing CampusCats release key."
             exit 1
           fi
+          if [ -z "$CAMPUS_ANDROID_AMAP_KEY" ]; then
+            echo "::error::Configure CAMPUS_ANDROID_AMAP_KEY for the release package before signing."
+            exit 1
+          fi
           KEY="$RUNNER_TEMP/campuscats-release.jks"
           BT=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
           umask 077

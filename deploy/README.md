@@ -35,6 +35,17 @@ curl --fail http://127.0.0.1:8766/healthz
 
 Go 的健康检查正常时返回 `{"ok":true}`。按 `nginx.conf.example` 配置域名、证书与媒体目录读取权限，再执行 `sudo nginx -t` 和 `sudo systemctl reload nginx`。在手机上用 HTTPS 验证游客浏览、登录、联合查图和图片访问。Python 内部服务仅监听业务机回环地址。
 
+## 更新现有站点
+
+0.7.3 首次部署时，切换到包含本次更新的目录后，在启动新版 Go API 和 Python 模型服务前重跑数据库初始化。此操作添加可空的照片定位字段，旧照片继续沿用原有的区域和坐标。
+
+```bash
+sudo systemctl restart campuscats-db.service
+sudo systemctl restart campuscats-python.service campuscats-go.service
+```
+
+已有 Web 高德配置继续使用。正式签名构建从 GitHub Actions Secret `CAMPUS_ANDROID_AMAP_KEY` 读取 Android Key。先用签名测试包验证地图和定位，再走正式发布流程。
+
 ## 准备官网下载包
 
 采用 GitHub Release 分发的版本，在切换 `current` 前，对待上线的发布目录运行以下命令。脚本按该目录的版本元数据选择对应 Release，下载 APK，校验 SHA-256 后才写入 `downloads/`。校验失败时保留当前站点，待下载问题处理后再切换。

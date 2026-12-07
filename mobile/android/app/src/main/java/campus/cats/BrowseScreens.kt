@@ -158,6 +158,7 @@ internal fun CatScreen(vm: CampusViewModel, nav: NavHostController, id: Long, no
                     CampusPhoto(vm, sighting.text("thumbnail_url").ifBlank { "/media/thumb/${sighting.optLong("id")}.jpg" }, cat.text("name"))
                     Text(listOf(sighting.text("area"), campusTime(sighting.text("observed_at"))).joinToString(" · "))
                     if (sighting.text("note").isNotBlank()) Text(sighting.text("note"))
+                    TextButton(onClick = { nav.open("sighting/$id/${sighting.optLong("id")}") }) { Text("查看目击详情") }
                     if (vm.user?.text("role") == "reviewer") SightingMaintenance(vm, id, sighting.optLong("id"), notice)
                 }
             }

@@ -48,6 +48,7 @@ func (s *server) me(w http.ResponseWriter, r *http.Request) error {
 			pending = true
 		}
 		delete(row, "analysis")
+		putSightingLocation(row)
 		row["box"] = json.RawMessage(row["box"].(string))
 		row["photo_url"] = fmt.Sprintf("/media/crop/%d.jpg", row["id"])
 		row["frame_url"] = fmt.Sprintf("/media/frame/%d.jpg", row["frame_id"])
@@ -241,10 +242,16 @@ func (s *server) encounter(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer tx.Rollback(context.Background())
-	var area, observed string
-	if err := tx.QueryRow(ctx, "SELECT area,observed_at FROM frames WHERE id=$1 AND user_id=$2", id, u.ID).Scan(&area, &observed); err != nil {
+	frames, err := queryMaps(ctx, tx, "SELECT area,observed_at,latitude,longitude,location_accuracy,location_json FROM frames WHERE id=$1 AND user_id=$2", id, u.ID)
+	if err != nil {
 		return err
 	}
+	if len(frames) == 0 {
+		return pgx.ErrNoRows
+	}
+	frame := frames[0]
+	putSightingLocation(frame)
+	observed := frame["observed_at"]
 	sightings, err := queryMaps(ctx, tx, `
         SELECT s.id,s.status,s.cat_id,c.name AS cat_name,
                (a.sighting_id IS NOT NULL OR COALESCE((s.analysis::jsonb->>'machine_linked') IN ('true','1'),FALSE))::integer AS automatic,
@@ -261,6 +268,7 @@ func (s *server) encounter(w http.ResponseWriter, r *http.Request) error {
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"area": area, "observed_at": observed, "sightings": sightings})
+	frame["sightings"] = sightings
+	writeJSON(w, http.StatusOK, frame)
 	return nil
 }

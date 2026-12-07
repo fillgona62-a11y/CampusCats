@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS frames (
     latitude REAL,
     longitude REAL,
     location_accuracy REAL,
+    location_json TEXT,
     UNIQUE(user_id,request_id)
 );
 CREATE TABLE IF NOT EXISTS sightings (

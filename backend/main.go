@@ -244,6 +244,8 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /api/cats/{id}/favorite", handle(s.favorite))
 	mux.HandleFunc("GET /api/map/config", handle(s.mapConfig))
 	mux.HandleFunc("GET /api/map/sightings", handle(s.mapSightings))
+	mux.HandleFunc("GET /api/map/places", handle(s.mapPlaces))
+	mux.HandleFunc("POST /api/map/resolve-location", handle(s.resolveLocation))
 	mux.HandleFunc("GET /api/areas", handle(s.areas))
 	mux.HandleFunc("GET /api/app/version", handle(s.appVersion))
 	mux.HandleFunc("GET /api/me", handle(s.me))

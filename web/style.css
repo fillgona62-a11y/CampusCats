@@ -2180,77 +2180,35 @@ main#content {
   color:var(--muted);
 }
 
-/* Gaode Map card, compact toolbar & isolated map stage */
-.map-card {
-  padding:12px;
+.observation-map {
+  position: relative;
+  width: 100%;
+  height: clamp(300px, 48vh, 510px);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--sub);
+  isolation: isolate;
+  touch-action: none;
 }
-.map-toolbar {
-  display:flex;
-  align-items:center;
-  justify-content:space-between;
-  flex-wrap:wrap;
-  gap:8px;
-  margin-bottom:10px;
+.observation-map[hidden] { display: none; }
+.campus-main-map .observation-map { height: max(360px, 68dvh); }
+.sighting-map { margin: 12px 0 20px; }
+.sighting-map .map-message:empty { display: none; }
+.sighting-map [data-recenter] { margin-top: 9px; }
+.pick-map { position: relative; }
+.pick-map > span {
+  position: absolute;
+  inset: 0 0 auto;
+  height: clamp(300px, 48vh, 510px);
+  display: grid;
+  place-items: center;
+  font-size: 30px;
+  color: #194731;
+  pointer-events: none;
 }
-.map-toolbar-pills {
-  display:flex;
-  align-items:center;
-  gap:6px;
-  flex-wrap:nowrap;
-  overflow-x:auto;
-  scrollbar-width:none;
-}
-.map-toolbar-pills::-webkit-scrollbar {
-  display:none;
-}
-.map-tool-btn {
-  min-height:36px;
-  padding:6px 12px;
-  font-size:13px;
-  white-space:nowrap;
-  flex:0 0 auto;
-}
-.map-cat-filter {
-  min-height:36px;
-  padding:6px 10px;
-  font-size:13px;
-  max-width:210px;
-  width:auto;
-}
-.amap-stage {
-  position:relative;
-  display:block;
-  width:100%;
-  height:440px;
-  border-radius:14px;
-  overflow:hidden;
-  border:1px solid var(--line);
-  background:var(--sub);
-  isolation:isolate;
-  z-index:0;
-}
-.amap-loading,
-.amap-error {
-  position:absolute;
-  inset:0;
-  display:flex;
-  flex-direction:column;
-  align-items:center;
-  justify-content:center;
-  gap:10px;
-  padding:24px;
-  text-align:center;
-  color:var(--muted);
-  font-size:14px;
-}
-.amap-error strong {
-  color:var(--ink);
-  font-size:15px;
-}
-.amap-error .hint {
-  max-width:360px;
-  margin:0;
-}
+.map-message:not(:empty) { margin: 9px 0; }
+
 .skeleton-dot {
   width:10px;
   height:10px;
@@ -2367,17 +2325,6 @@ main#content {
   .photo-lookup span,
   .home-agent-btn span {
     font-size:12px;
-  }
-  .map-toolbar {
-    flex-direction:column;
-    align-items:stretch;
-  }
-  .map-cat-filter {
-    max-width:none;
-    width:100%;
-  }
-  .amap-stage {
-    height:min(54dvh, 400px);
   }
   .agent-drawer {
     inset:auto 0 0 0;

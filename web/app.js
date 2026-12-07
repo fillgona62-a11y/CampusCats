@@ -166,7 +166,7 @@ function entry(s) {
     const estimate = s.identity_estimate?.choices?.length ? `<details><summary>提交时的身份概率估计</summary><ul>${
         s.identity_estimate.choices.map(({name, weight}) => `<li>${esc(name)} · ${(Number(weight) * 100).toLocaleString('zh-CN', {maximumFractionDigits: 2})}%</li>`).join('')
     }</ul></details>` : '';
-    return `<article class="entry">${img('/media/thumb/' + Number(s.id) + '.jpg', '目击照片', 'loading="lazy"')}<div><h3>${s.cat_id ? `<a href="#cat/${Number(s.cat_id)}">${esc(s.cat_name || '已建档的猫')}</a>` : '目击记录 #' + Number(s.id)}</h3><p>${esc(s.area)} · ${esc(date(s.observed_at))}${typeof s.latitude === 'number' && typeof s.longitude === 'number' ? ` · 坐标 ${s.latitude.toFixed(4)}, ${s.longitude.toFixed(4)}` : ''}</p>${badge}${s.note ? `<p>${esc(s.note)}</p>` : ''}${estimate}</div>${s.frame_id ? `<a class="link" href="#encounter/${Number(s.frame_id)}">查看这次相遇</a>` : ''}</article>`;
+    return `<article class="entry">${img('/media/thumb/' + Number(s.id) + '.jpg', '目击照片', 'loading="lazy"')}<div><h3>${s.cat_id ? `<a href="#cat/${Number(s.cat_id)}">${esc(s.cat_name || '已建档的猫')}</a>` : '目击记录 #' + Number(s.id)}</h3><p>${esc(s.area)} · ${esc(date(s.observed_at))}${typeof s.latitude === 'number' && typeof s.longitude === 'number' ? ` · 坐标 ${s.latitude.toFixed(4)}, ${s.longitude.toFixed(4)}` : ''}</p>${badge}${s.note ? `<p>${esc(s.note)}</p>` : ''}${estimate}</div>${s.frame_id ? `<a class="link" href="#encounter/${Number(s.frame_id)}">查看这次相遇</a>` : s.cat_id && s.status === 'confirmed' ? `<a class="link" href="#journal/${Number(s.cat_id)}/${Number(s.id)}">查看目击详情</a>` : ''}</article>`;
 }
 function catPage({ cat, sightings }, allCats = []) {
     const reviewer = session?.role === 'reviewer';
@@ -505,9 +505,6 @@ async function route() {
     if (!page || page === 'content')
         page = 'home';
     if (main.dataset.page === 'home' && page !== 'home') feedScroll = window.scrollY;
-    if (!['capture', 'device-capture', 'login', 'register', 'recover'].includes(page)) {
-        sessionStorage.removeItem('campuscats:prefill-area');
-    }
     const staged = ['home', 'journal'].includes(page) && Boolean(main.querySelector('.journal-layout'));
     if (!staged) {
         main.dataset.page = page;
@@ -519,6 +516,7 @@ async function route() {
     const localLinks = btn('#device', '本机草稿', 'book', 'light') + btn('#guide', '拍摄指南', 'focus', 'light');
     try {
         if (page === 'guide') { guide(); return; }
+        if (page === 'map') { clean = campusMapPage(main); return; }
         if (page === 'lookup') {
             clean = capturePage(main, null, {lookupOnly:true});
             return;
@@ -593,7 +591,7 @@ async function route() {
         }
         if (page === 'encounter' && /^\d{1,18}$/.test(id)) {
             const data = await api('/me/frames/' + id);
-            if (version === serial) encounterPage(main, data, parts[2]);
+            if (version === serial) clean = encounterPage(main, data, parts[2]);
             return;
         }
         if (page === 'capture' || page === 'record') {
@@ -626,7 +624,7 @@ async function route() {
             const data = await api('/cats/' + id);
             if (version !== serial) return;
             diarySelection = /^\d{1,18}$/.test(parts[2] || '') ? Number(parts[2]) : 0;
-            paintJournal(version, 'journal', diarySelection, () => diaryPage(main, data, session, diarySelection));
+            paintJournal(version, 'journal', diarySelection, () => { clean = diaryPage(main, data, session, diarySelection); });
             return;
         }
         if (page === 'review') {
@@ -648,7 +646,7 @@ async function route() {
                 catPage(d, homeData.cats || []);
             return;
         }
-        if (!['map', 'atlas'].includes(page)) {
+        if (page !== 'atlas') {
             const overviewRequest = api('/home');
             const [overview, feed] = await Promise.allSettled([overviewRequest, loadFeed(overviewRequest)]);
             if (version !== serial) return;
@@ -661,13 +659,7 @@ async function route() {
         ]);
         if (version !== serial)
             return;
-        if (page === 'map')
-            clean = await campusMapPage(main, result.cats, areaName => {
-                sessionStorage.setItem('campuscats:prefill-area', areaName);
-                location.hash = installedAndroid && !session ? 'device-capture' : 'capture';
-            }, () => version === serial);
-        else
-            atlas(favorites ? result.cats.filter(cat => favorites.favorite_ids?.includes(cat.id)) : result.cats, id);
+        atlas(favorites ? result.cats.filter(cat => favorites.favorite_ids?.includes(cat.id)) : result.cats, id);
     }
     catch (e) {
         if (version === serial) {

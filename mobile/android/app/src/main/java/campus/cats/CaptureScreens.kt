@@ -1,14 +1,11 @@
 package campus.cats
 
 import android.Manifest
-import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Paint
 import android.graphics.Rect
-import android.location.Location
-import android.location.LocationManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -84,12 +81,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
-import androidx.core.location.LocationManagerCompat
-import android.os.CancellationSignal
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -102,7 +99,6 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.UUID
-import kotlin.coroutines.resume
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -128,9 +124,11 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
     var observedField by rememberSaveable(draftId, site) { mutableStateOf("") }
     var encodedBoxes by rememberSaveable(draftId, site) { mutableStateOf("[]") }
     var consent by rememberSaveable(draftId, site) { mutableStateOf(false) }
-    var latitude by rememberSaveable(draftId, site) { mutableStateOf<Double?>(null) }
-    var longitude by rememberSaveable(draftId, site) { mutableStateOf<Double?>(null) }
-    var accuracy by rememberSaveable(draftId, site) { mutableStateOf<Double?>(null) }
+    var locationValue by rememberSaveable(draftId, site) { mutableStateOf<String?>(null) }
+    var placeMessage by rememberSaveable(draftId, site) { mutableStateOf("") }
+    var placeCandidates by remember(draftId, site) { mutableStateOf(emptyList<String>()) }
+    var picking by rememberSaveable { mutableStateOf(false) }
+    val point = remember(locationValue) { locationValue?.let { PhotoLocation.read(JSONObject(it)) } }
     var requestId by rememberSaveable(draftId, site) { mutableStateOf(UUID.randomUUID().toString()) }
     var camera by rememberSaveable { mutableStateOf(false) }
     var confirm by rememberSaveable { mutableStateOf(false) }
@@ -153,9 +151,10 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
             observedField = time
             encodedBoxes = draft.boxes
             consent = draft.cloudPhoto
-            latitude = draft.latitude
-            longitude = draft.longitude
-            accuracy = draft.accuracy
+            locationValue = draft.locationJson ?: draft.latitude?.let { lat ->
+                draft.longitude?.let { lon -> PhotoLocation(lat, lon, "WGS84", "legacy",
+                    draft.accuracy?.takeIf { it > 0 }).json().toString() }
+            }
             requestId = draft.requestId
             initialized = true
         }
@@ -167,7 +166,40 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
         result = null
         lookupError = null
     }
-    fun replacePhoto(uri: Uri, original: File? = null) {
+    val samples = remember(camera, site, draftId) { ArrayDeque<PhotoLocation>() }
+    val cameraLifecycle = LocalLifecycleOwner.current
+    LaunchedEffect(camera, cameraLifecycle, context) {
+        if (camera) cameraLifecycle.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            samples.clear()
+            foregroundFixes(context).collect { fix ->
+                if (samples.size == 16) samples.removeFirst()
+                samples.addLast(fix)
+            }
+        }
+    }
+
+    suspend fun describePoint(fix: PhotoLocation) {
+        val result = try {
+            vm.api.json("/map/resolve-location", fix.json())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            placeMessage = "坐标已保存，可手动填写附近的楼名和方位。"
+            return
+        }
+        val label = result.text("area")
+        placeCandidates = result.strings("candidates")
+        if (label.isNotBlank()) area = label
+        placeMessage = when (result.text("confidence")) {
+            "side", "building" -> "请核对地点和地图位置。"
+            "confirm" -> "教学区分界为估计，请确认楼区。"
+            "ambiguous" -> "附近有多个候选地点，请选楼名或在地图上修正。"
+            "outside" -> "坐标在校区范围外，请填写实际地点。"
+            else -> "请补充附近建筑、方向或明显地物。"
+        }
+    }
+
+    fun replacePhoto(uri: Uri, original: File? = null, shutter: Instant? = null, fix: PhotoLocation? = null) {
         action.run {
             try {
                 val file = preparePhoto(context, uri)
@@ -177,7 +209,19 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
                 encodedBoxes = "[]"
                 camera = false
                 editingBoxes = false
+                area = ""
+                locationValue = fix?.json()?.toString()
+                placeCandidates = emptyList()
+                originalTime = shutter?.toString().orEmpty()
+                time = shutter?.let { dateEntry(it.toString()) }.orEmpty()
+                observedField = time
+                placeMessage = when {
+                    fix != null -> "正在识别附近地点…"
+                    shutter != null -> "拍摄时未取得精确位置，可在原地重新定位或选择地图位置。"
+                    else -> "请填写原拍摄时间，并选择或填写拍摄地点。"
+                }
                 change()
+                if (fix != null) describePoint(fix)
             } finally {
                 original?.delete()
             }
@@ -189,18 +233,29 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) camera = true else notice("相机权限未开启，可以从相册选择照片。")
     }
-    fun locate() {
+    fun applyPoint(fix: PhotoLocation) {
         action.run {
-            val fix = location(context) ?: throw IllegalArgumentException("暂时无法取得定位，请填写校园区域。")
-            latitude = fix.latitude
-            longitude = fix.longitude
-            accuracy = fix.accuracy.toDouble()
+            locationValue = fix.json().toString()
+            area = ""
+            placeCandidates = emptyList()
             change()
+            describePoint(fix)
         }
     }
-    val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
-        if (grants.values.any { it }) locate()
-        else notice("定位权限未开启，仍可以手动填写校园区域。")
+
+    fun locate() {
+        action.run {
+            val fix = freshFix(context) ?: throw IllegalArgumentException("暂时无法取得精确定位，请在地图选点或填写地点。")
+            locationValue = fix.json().toString()
+            area = ""
+            placeCandidates = emptyList()
+            change()
+            describePoint(fix)
+        }
+    }
+    val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (context.permitted(Manifest.permission.ACCESS_FINE_LOCATION)) locate()
+        else notice("可在地图选点或手动填写地点。")
     }
     val photoPreview = key(filename) {
         val bitmap by produceState<Bitmap?>(null) {
@@ -225,7 +280,7 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
         return DraftRecord(
             draft?.id ?: requestId, site, owner, draft?.legacyKey,
             draft?.filename.orEmpty(), area.trim(), note.trim(), observed(), encodedBoxes,
-            latitude, longitude, accuracy, requestId, consent
+            null, null, null, requestId, consent, locationValue
         )
     }
 
@@ -286,7 +341,9 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
             }) { Text("从相册选择") }
         }
         if (camera) Column(Modifier.bringIntoViewRequester(cameraView)) {
-            LiveCamera(action.busy, notice) { path -> replacePhoto(Uri.fromFile(path), path) }
+            LiveCamera(action.busy, notice, bestFix = { shutter ->
+                samples.filter { it.usableAt(shutter) }.minByOrNull { it.accuracy ?: Double.MAX_VALUE }
+            }) { path, shutter, fix -> replacePhoto(Uri.fromFile(path), path, shutter, fix) }
         }
         photoPreview?.let { bitmap ->
             PhotoMarkup(bitmap, boxes, Modifier.fillMaxWidth())
@@ -295,23 +352,30 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
             }
         }
         Entry("校园区域", area) { if (!action.busy) { area = it; change() } }
-        val areaMatch = areas.filter { it != area && (area.isBlank() || it.contains(area)) }.take(3)
+        val areaMatch = (placeCandidates + areas.filter { area.isBlank() || it.contains(area) }).distinct().filter { it != area }.take(5)
         areaMatch.forEach { name ->
             TextButton(enabled = !action.busy, onClick = { area = name; change() }) { Text(name) }
         }
         Entry("目击时间（北京时间）", time) { if (!action.busy) { time = it; change() } }
         Entry("备注（可选）", note, singleLine = false) { if (!action.busy) { note = it; change() } }
-        InlineActions {
-            OutlinedButton(enabled = !action.busy, onClick = {
-                if (hasLocation(context)) locate()
-                else locationPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-            }) { Text(if (latitude != null) "更新定位" else "附上当前位置") }
-            if (latitude != null) TextButton(enabled = !action.busy, onClick = {
-                latitude = null
-                longitude = null
-                accuracy = null
-                change()
-            }) { Text("移除定位") }
+        if (photo != null) {
+            point?.let { Text(it.summary()) }
+            if (placeMessage.isNotBlank()) Text(placeMessage)
+            InlineActions {
+                OutlinedButton(enabled = !action.busy, onClick = {
+                    if (context.permitted(Manifest.permission.ACCESS_FINE_LOCATION)) locate()
+                    else locationPermission.launch(locationPermissions)
+                }) { Text("仍在原地，重新定位") }
+                if (BuildConfig.HAS_AMAP_KEY) TextButton(enabled = !action.busy, onClick = { picking = true }) {
+                    Text("地图选点")
+                }
+                if (point != null) TextButton(enabled = !action.busy, onClick = {
+                    locationValue = null
+                    placeCandidates = emptyList()
+                    placeMessage = "将使用填写的地点文字。"
+                    change()
+                }) { Text("移除坐标") }
+            }
         }
         Panel {
             InlineActions {
@@ -355,6 +419,10 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
             action.run { record(); confirm = true }
         }) { Text("核对并提交") }
     }
+    if (picking) LocationPicker(point, dismiss = { picking = false }) { fix ->
+        picking = false
+        applyPoint(fix)
+    }
     if (editingBoxes && photoPreview != null) {
         PhotoBoxEditor(photoPreview, encodedBoxes, dismiss = { editingBoxes = false }) { edited ->
             editingBoxes = false
@@ -382,15 +450,14 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
                         "community" to true, "automatic" to true, "cloud_photo" to payload.cloudPhoto,
                         "request_id" to payload.requestId
                     )
-                    if (latitude != null && longitude != null && accuracy != null) {
-                        submission.put("latitude", latitude)
-                        submission.put("longitude", longitude)
-                        submission.put("location_accuracy", accuracy)
-                    }
+                    point?.putUploadFields(context, submission)
                     val response = vm.api.json("/sightings", submission)
                     draft?.let { vm.drafts.remove(it) }
                     if (photo.parentFile == context.cacheDir) photo.delete()
                     filename = ""
+                    locationValue = null
+                    placeMessage = ""
+                    placeCandidates = emptyList()
                     encodedBoxes = "[]"
                     consent = false
                     confirm = false
@@ -627,7 +694,10 @@ private fun makeBox(start: Offset?, end: Offset?): PhotoBox? = if (start == null
         maxOf(start.x, end.x).toDouble(), maxOf(start.y, end.y).toDouble())
 
 @Composable
-private fun LiveCamera(blocked: Boolean, notice: (String) -> Unit, delivered: (File) -> Unit) {
+private fun LiveCamera(
+    blocked: Boolean, notice: (String) -> Unit, bestFix: (Instant) -> PhotoLocation?,
+    delivered: (File, Instant, PhotoLocation?) -> Unit,
+) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val previewView = remember { PreviewView(context) }
@@ -663,13 +733,15 @@ private fun LiveCamera(blocked: Boolean, notice: (String) -> Unit, delivered: (F
     Button(enabled = capture != null && !taking && !blocked, onClick = {
         val camera = capture ?: return@Button
         taking = true
+        val shutter = Instant.now()
+        val fix = bestFix(shutter)
         val file = File.createTempFile("camera-", ".jpg", context.cacheDir)
         previewView.display?.let { camera.targetRotation = it.rotation }
         camera.takePicture(ImageCapture.OutputFileOptions.Builder(file).build(), ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
                     taking = false
-                    if (disposed) file.delete() else delivered(file)
+                    if (disposed) file.delete() else delivered(file, shutter, fix)
                 }
                 override fun onError(exception: ImageCaptureException) {
                     taking = false
@@ -678,34 +750,6 @@ private fun LiveCamera(blocked: Boolean, notice: (String) -> Unit, delivered: (F
                 }
             })
     }) { Text(if (taking) "拍摄中…" else "拍照") }
-}
-
-private fun hasLocation(context: Context) =
-    ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-
-private suspend fun location(context: Context): Location? = kotlinx.coroutines.withTimeoutOrNull(12_000) {
-    suspendCancellableCoroutine { continuation ->
-        if (!hasLocation(context)) {
-            continuation.resume(null)
-            return@suspendCancellableCoroutine
-        }
-        val manager = context.getSystemService(LocationManager::class.java)
-        val provider = listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER)
-            .firstOrNull { it in manager.allProviders && manager.isProviderEnabled(it) }
-        if (provider == null) {
-            continuation.resume(null)
-            return@suspendCancellableCoroutine
-        }
-        val signal = CancellationSignal()
-        continuation.invokeOnCancellation { signal.cancel() }
-        try {
-            LocationManagerCompat.getCurrentLocation(manager, provider, signal,
-                ContextCompat.getMainExecutor(context)) { fix -> if (continuation.isActive) continuation.resume(fix) }
-        } catch (_: SecurityException) {
-            if (continuation.isActive) continuation.resume(null)
-        }
-    }
 }
 
 @Composable

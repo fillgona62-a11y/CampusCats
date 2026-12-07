@@ -176,7 +176,7 @@ func (s *server) journal(w http.ResponseWriter, r *http.Request) error {
 const sightingSelect = `SELECT s.id,s.box,s.analysis,s.status,s.cat_id,s.suggested_cat_id,c.name AS cat_name,
     CASE WHEN a.sighting_id IS NOT NULL OR (s.analysis::jsonb->>'machine_linked') IN ('1','true') THEN 'automatic'
          WHEN s.status='confirmed' THEN 'reviewed' END AS identity_source,
-    f.id AS frame_id,f.observed_at,f.area,f.note,f.latitude,f.longitude,f.location_accuracy
+    f.id AS frame_id,f.observed_at,f.area,f.note,f.latitude,f.longitude,f.location_accuracy,f.location_json
     FROM sightings s JOIN frames f ON f.id=s.frame_id LEFT JOIN cats c ON c.id=s.cat_id
     LEFT JOIN auto_identity a ON a.sighting_id=s.id`
 
@@ -185,6 +185,7 @@ func serializePublicSightings(rows []map[string]any) {
 		delete(row, "frame_id")
 		delete(row, "suggested_cat_id")
 		delete(row, "analysis")
+		putSightingLocation(row)
 		row["box"] = json.RawMessage(row["box"].(string))
 		row["photo_url"] = fmt.Sprintf("/media/crop/%d.jpg", row["id"])
 		row["candidates"] = []any{}
@@ -307,15 +308,16 @@ func (s *server) mapSightings(w http.ResponseWriter, r *http.Request) error {
 		uid = &u.ID
 	}
 	rows, err := queryMaps(r.Context(), s.db, `SELECT s.id,s.cat_id,s.status,c.name AS cat_name,c.coat,
-          f.area,f.note,f.observed_at,f.latitude,f.longitude,f.location_accuracy
+          f.area,f.note,f.observed_at,f.latitude,f.longitude,f.location_accuracy,f.location_json
         FROM sightings s JOIN frames f ON f.id=s.frame_id LEFT JOIN cats c ON c.id=s.cat_id
-        WHERE f.latitude IS NOT NULL AND f.longitude IS NOT NULL
+        WHERE ((f.latitude IS NOT NULL AND f.longitude IS NOT NULL) OR f.location_json IS NOT NULL)
           AND (s.status='confirmed' OR (s.status='pending' AND f.user_id=$1::bigint))
         ORDER BY f.observed_at DESC,s.id DESC LIMIT 300`, uid)
 	if err != nil {
 		return err
 	}
 	for _, row := range rows {
+		putSightingLocation(row)
 		row["photo_url"] = fmt.Sprintf("/media/crop/%d.jpg", row["id"])
 		row["thumbnail_url"] = fmt.Sprintf("/media/thumb/%d.jpg", row["id"])
 	}
@@ -360,7 +362,13 @@ func readAreas(ctx context.Context, db dbQuery) (map[string][]string, error) {
 	for _, area := range canonical {
 		seen[fold.String(area)] = true
 	}
-	for _, entries := range [][]string{observed, syluPresetAreas} {
+	buildingNames := make([]string, 0, len(campusPlaces.Buildings))
+	for _, building := range campusPlaces.Buildings {
+		if building.Name != "" {
+			buildingNames = append(buildingNames, building.Name)
+		}
+	}
+	for _, entries := range [][]string{observed, buildingNames, syluPresetAreas} {
 		for _, area := range entries {
 			norm := fold.String(area)
 			if area != "" && !seen[norm] {

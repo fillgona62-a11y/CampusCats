@@ -157,7 +157,19 @@ func TestGoBusinessCompatibility(t *testing.T) {
 	check(call("POST", "/api/cats/"+fmt.Sprint(catID)+"/favorite", `{"saved":true}`, owner), 200)
 	check(call("GET", "/api/me", "", owner), 200)
 	check(call("GET", "/api/me/album", "", owner), 200)
-	check(call("GET", "/api/me/frames/1", "", owner), 200)
+	if _, err := db.Exec(ctx, "UPDATE frames SET location_json=$1 WHERE id=1",
+		`{"latitude":41.7247,"longitude":123.4931,"crs":"GCJ02","source":"manual"}`); err != nil {
+		t.Fatal(err)
+	}
+	for _, response := range []*httptest.ResponseRecorder{
+		call("GET", "/api/me/frames/1", "", owner),
+		call("GET", "/api/cats/"+fmt.Sprint(catID), "", nil),
+	} {
+		if body := check(response, 200); !strings.Contains(body, `"crs":"GCJ02"`) ||
+			strings.Contains(body, `"location_json"`) {
+			t.Fatalf("expected a structured location without its storage field: %s", body)
+		}
+	}
 	check(call("GET", "/api/me/frames/1", "", member), 404)
 	check(call("GET", fmt.Sprintf("/media/thumb/%d.jpg", anchor), "", nil), 200)
 	check(call("GET", "/media/frame/1.jpg", "", member), 404)

@@ -339,8 +339,9 @@ internal fun ReceiptScreen(vm: CampusViewModel, nav: NavHostController, id: Long
     }
     DataPage(vm, "/me/frames/$id") { frame ->
         Page {
-            Heading("目击回执", frame.text("area") + " · " + campusTime(frame.text("observed_at")))
+            Heading("目击回执", campusTime(frame.text("observed_at")))
             CampusPhoto(vm, "/media/frame/$id.jpg", "目击原图", Modifier.height(220.dp))
+            ObservationPlace(vm, frame)
             frame.items("sightings").forEach { sighting ->
                 Panel {
                     val cat = sighting.optLong("cat_id")

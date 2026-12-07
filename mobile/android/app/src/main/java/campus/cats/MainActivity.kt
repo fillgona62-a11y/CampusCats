@@ -197,7 +197,7 @@ private val labels = mapOf(
     "draft/{id}" to "编辑草稿", "map" to "校园地图", "assistant" to "猫猫助手",
     "agent" to "助手设置", "album" to "我的相册", "receipt/{id}" to "目击回执",
     "surveys" to "定点观察", "updates" to "应用更新", "review" to "档案维护",
-    "atlas/favorites" to "我的收藏"
+    "atlas/favorites" to "我的收藏", "sighting/{cat}/{id}" to "目击详情"
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -217,6 +217,7 @@ private fun CampusApp(vm: CampusViewModel = viewModel()) {
         runCatching { vm.session() }
     }
     LegacyDraftMigration(vm.drafts, vm.legacyOrigin) { showMessage(it) }
+    CapturePermissionIntro()
 
     Scaffold(
         containerColor = Paper,
@@ -285,7 +286,7 @@ private fun CampusApp(vm: CampusViewModel = viewModel()) {
             composable("login") { LoginScreen(vm, nav) }
             composable("drafts") { DraftsScreen(vm, nav, showMessage) }
             composable("draft/{id}") { view -> CaptureScreen(vm, nav, view.arguments?.getString("id"), showMessage) }
-            composable("map") { MapScreen(vm, nav) }
+            composable("map") { MapScreen() }
             composable("assistant") { AssistantScreen(vm, nav, showMessage) }
             composable("agent") { AgentSettingsScreen(vm, nav, showMessage) }
             composable("album") { AlbumScreen(vm, nav) }
@@ -294,6 +295,11 @@ private fun CampusApp(vm: CampusViewModel = viewModel()) {
             composable("review") { ReviewScreen(vm, nav, showMessage) }
             composable("cat/{id}", arguments = listOf(navArgument("id") { type = NavType.LongType })) { view ->
                 CatScreen(vm, nav, view.arguments?.getLong("id") ?: 0L, showMessage)
+            }
+            composable("sighting/{cat}/{id}", arguments = listOf(
+                navArgument("cat") { type = NavType.LongType }, navArgument("id") { type = NavType.LongType }
+            )) { view ->
+                SightingScreen(vm, nav, view.arguments?.getLong("cat") ?: 0L, view.arguments?.getLong("id") ?: 0L)
             }
             composable("receipt/{id}", arguments = listOf(navArgument("id") { type = NavType.LongType })) { view ->
                 ReceiptScreen(vm, nav, view.arguments?.getLong("id") ?: 0L)

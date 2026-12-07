@@ -19,6 +19,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -69,6 +71,7 @@ internal data class DraftRecord(
     val accuracy: Double?,
     val requestId: String,
     val cloudPhoto: Boolean,
+    val locationJson: String? = null,
 )
 
 @Entity(tableName = "public_snapshots", primaryKeys = ["site", "path"])
@@ -95,13 +98,18 @@ internal interface DraftDao {
     suspend fun cached(site: String, path: String): String?
 }
 
-@Database(entities = [DraftRecord::class, PublicSnapshot::class], version = 1, exportSchema = false)
+@Database(entities = [DraftRecord::class, PublicSnapshot::class], version = 2, exportSchema = false)
 internal abstract class CampusDatabase : RoomDatabase() {
     abstract fun drafts(): DraftDao
 }
 
 internal class Drafts(private val context: Context) {
-    private val db = Room.databaseBuilder(context, CampusDatabase::class.java, "campuscats-native.db").build()
+    private val db = Room.databaseBuilder(context, CampusDatabase::class.java, "campuscats-native.db")
+        .addMigrations(object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE drafts ADD COLUMN locationJson TEXT")
+            }
+        }).build()
     private val dao = db.drafts()
     private val directory = File(context.filesDir, "draft_photos").apply { mkdirs() }
 
@@ -165,6 +173,7 @@ internal class Drafts(private val context: Context) {
                 accuracy = json.optDouble("location_accuracy").takeIf(Double::isFinite),
                 requestId = json.text("request_id").ifBlank { UUID.randomUUID().toString() },
                 cloudPhoto = false,
+                locationJson = json.optJSONObject("location")?.toString(),
             )
             save(record, file, imported = true)
         } finally {
