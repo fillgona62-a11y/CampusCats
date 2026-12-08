@@ -584,6 +584,27 @@ body:has(#content[data-page="home"]) .mast .agent-fab {
   white-space: pre-line;
 }
 
+.journal-transition .mast {
+  view-transition-name: journal-mast;
+}
+.journal-transition #mobile {
+  view-transition-name: journal-mobile;
+}
+::view-transition-group(journal-mast),
+::view-transition-group(journal-mobile) {
+  z-index: 1;
+  animation: none;
+}
+::view-transition-old(journal-mast),
+::view-transition-old(journal-mobile) {
+  opacity: 0;
+}
+::view-transition-old(journal-mast),
+::view-transition-new(journal-mast),
+::view-transition-old(journal-mobile),
+::view-transition-new(journal-mobile) {
+  animation: none;
+}
 ::view-transition-group(journal-page),
 ::view-transition-group(journal-photo) {
   animation-duration: .29s;

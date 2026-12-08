@@ -38,9 +38,7 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Undo
-import androidx.compose.material.icons.outlined.CropFree
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -478,7 +476,7 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
 @Composable
 private fun BoxActionLabel(label: String) {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Outlined.CropFree, contentDescription = null, modifier = Modifier.size(18.dp))
+        Icon(painterResource(R.drawable.campus_icon_crop_free), contentDescription = null, modifier = Modifier.size(18.dp))
         Text(label)
     }
 }
@@ -513,7 +511,7 @@ private fun PhotoBoxEditor(
                     IconButton(
                         enabled = boxes.isNotEmpty(),
                         onClick = { draftBoxes = boxes.dropLast(1).toJson().toString() }
-                    ) { Icon(Icons.AutoMirrored.Outlined.Undo, "撤销最后一个框选") }
+                    ) { Icon(painterResource(R.drawable.campus_icon_undo), "撤销最后一个框选") }
                     Text("${boxes.size}/8", modifier = Modifier.weight(1f))
                     TextButton(onClick = dismiss) { Text("取消") }
                     Button(onClick = { onDone(boxes) }) { Text("完成") }

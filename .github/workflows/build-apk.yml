@@ -59,6 +59,10 @@ jobs:
         env:
           ISOLATED_DEBUG: ${{ inputs.isolated_debug == true }}
         run: bash mobile/android/gradlew -p mobile/android -PcampusIsolatedDebug="$ISOLATED_DEBUG" :app:testDebugUnitTest :app:assembleDebug
+      - name: Check 16 KB native alignment in the debug APK
+        run: |
+          BT=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
+          python3 mobile/android/release.py --build-tools "$BT" --check-native mobile/android/app/build/outputs/apk/debug/app-debug.apk
       - uses: actions/upload-artifact@v4
         with:
           name: CampusCats-Native-Debug

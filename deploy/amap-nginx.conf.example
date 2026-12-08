@@ -14,6 +14,8 @@ location ^~ /_AMapService/ {
     proxy_ssl_verify on;
     proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
     proxy_hide_header Set-Cookie;
+    proxy_hide_header X-Content-Type-Options;
+    proxy_hide_header Referrer-Policy;
     proxy_redirect off;
     proxy_intercept_errors on;
     error_page 301 302 303 307 308 =502 /__amap_redirect_blocked;
@@ -34,6 +36,19 @@ location ^~ /_AMapService/ {
         proxy_pass https://fmap01.amap.com/v3/vectormap;
     }
 
+    location = /_AMapService/v3/log/init {
+        limit_except GET { deny all; }
+        if ($args ~* "(^|&)jscode(=|&|$)") { return 400; }
+        set $args "$args&jscode=$campus_amap_jscode";
+        proxy_hide_header Set-Cookie;
+        proxy_hide_header X-Content-Type-Options;
+        proxy_hide_header Referrer-Policy;
+        proxy_hide_header Content-Type;
+        include /etc/nginx/snippets/campuscats-response-headers.conf;
+        add_header Content-Type $campus_amap_log_type always;
+        proxy_pass https://restapi.amap.com/v3/log/init;
+    }
+
     location = /_AMapService/v3/geocode/regeo {
         limit_except GET { deny all; }
         if ($args ~* "(^|&)jscode(=|&|$)") { return 400; }
@@ -42,9 +57,11 @@ location ^~ /_AMapService/ {
         set $campus_amap_geocode_type "application/json; charset=utf-8";
         if ($arg_callback != "") { set $campus_amap_geocode_type "application/javascript; charset=utf-8"; }
         proxy_hide_header Set-Cookie;
+        proxy_hide_header X-Content-Type-Options;
+        proxy_hide_header Referrer-Policy;
         proxy_hide_header Content-Type;
+        include /etc/nginx/snippets/campuscats-response-headers.conf;
         add_header Content-Type $campus_amap_geocode_type always;
-        add_header X-Content-Type-Options nosniff always;
         proxy_pass https://restapi.amap.com/v3/geocode/regeo;
     }
 }

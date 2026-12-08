@@ -31,12 +31,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.MenuBook
-import androidx.compose.material.icons.outlined.CenterFocusStrong
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.PersonOutline
-import androidx.compose.material.icons.outlined.Place
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -199,7 +193,7 @@ internal fun ProfileOverview(
 @Composable
 private fun ProfileStat(label: String, value: String, modifier: Modifier) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(value, color = Forest, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+        Text(value, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
         Text(label, style = MaterialTheme.typography.bodySmall)
     }
 }
@@ -212,12 +206,12 @@ private fun ProfileAvatar(vm: CampusViewModel, profile: JSONObject?, modifier: M
     val photo by produceState<Bitmap?>(null, api, vm.identity, vm.revision, path) {
         if (path.isNotBlank()) value = api.avatar(path)
     }
-    Box(modifier.clip(CircleShape).background(Sand), contentAlignment = Alignment.Center) {
+    Box(modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
         val bitmap = photo
         when {
             bitmap != null -> Image(bitmap.asImageBitmap(), "我的头像", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             resource != null -> Image(painterResource(resource), "我的头像", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            else -> Icon(Icons.Outlined.PersonOutline, "默认头像", Modifier.size(34.dp), tint = Forest)
+            else -> Icon(painterResource(R.drawable.campus_icon_person_outline), "默认头像", Modifier.size(34.dp), tint = MaterialTheme.colorScheme.primary)
         }
     }
 }
@@ -233,7 +227,7 @@ internal fun ProfileBadgeWall(badges: List<JSONObject>) {
                 Text(badge.text("title"), fontWeight = FontWeight.SemiBold)
                 Text(badge.text("description"), style = MaterialTheme.typography.bodySmall)
                 Text(if (badge.optBoolean("unlocked")) "已点亮 · ${badge.optInt("count")} 次" else "未点亮",
-                    color = if (badge.optBoolean("unlocked")) Forest else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (badge.optBoolean("unlocked")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.labelMedium)
             }
         }
@@ -243,14 +237,14 @@ internal fun ProfileBadgeWall(badges: List<JSONObject>) {
 @Composable
 private fun BadgeIcon(badge: JSONObject, modifier: Modifier, showLabel: Boolean = false) {
     val (symbol, color, background) = when (badge.text("icon")) {
-        "pin" -> Triple(Icons.Outlined.Place, Color(0xFF2B6444), Color(0xFFDDEBDC))
-        "book" -> Triple(Icons.AutoMirrored.Outlined.MenuBook, Color(0xFF854424), Color(0xFFF5E2D3))
-        else -> Triple(Icons.Outlined.CenterFocusStrong, Color(0xFF345781), Color(0xFFDFEAF7))
+        "pin" -> Triple(R.drawable.campus_icon_place, Color(0xFF2B6444), Color(0xFFDDEBDC))
+        "book" -> Triple(R.drawable.campus_icon_menu_book, Color(0xFF854424), Color(0xFFF5E2D3))
+        else -> Triple(R.drawable.campus_icon_center_focus_strong, Color(0xFF345781), Color(0xFFDFEAF7))
     }
     val active = badge.optBoolean("unlocked")
     Box(modifier.clip(CircleShape).background(if (active) background else Color(0xFFE5E5E2)),
         contentAlignment = Alignment.Center) {
-        Icon(if (active) symbol else Icons.Outlined.Lock, if (showLabel) badge.text("title") else null,
+        Icon(painterResource(if (active) symbol else R.drawable.campus_icon_lock), if (showLabel) badge.text("title") else null,
             Modifier.size(if (showLabel) 18.dp else 23.dp), tint = if (active) color else Color(0xFF676966))
     }
 }
@@ -330,7 +324,7 @@ private fun AvatarEditor(
                                 val selected = photo == null && index == (selection ?: current)
                                 val label = "预设头像 ${index + 1}"
                                 Box(Modifier.size(54.dp).clip(RoundedCornerShape(12.dp))
-                                    .border(2.dp, if (selected) Forest else Color.Transparent, RoundedCornerShape(12.dp))
+                                    .border(2.dp, if (selected) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(12.dp))
                                     .selectable(selected = selected, enabled = !action.busy, role = Role.RadioButton) {
                                         selection = index
                                         photo = null

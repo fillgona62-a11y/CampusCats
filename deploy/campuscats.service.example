@@ -9,6 +9,7 @@ User=campuscats
 Group=campuscats
 WorkingDirectory=/srv/campuscats
 StateDirectory=campuscats
+Environment=CAMPUS_SECURE_COOKIE=1
 EnvironmentFile=/etc/campuscats.env
 Environment=PYTHONDONTWRITEBYTECODE=1
 # Single-worker multi-threaded mode keeps in-process ref cache, LLM semaphore, and optional ONNX model memory shared on 4GB hosts.

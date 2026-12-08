@@ -26,10 +26,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Send
-import androidx.compose.material.icons.outlined.AttachFile
-import androidx.compose.material.icons.outlined.Close
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -149,7 +146,7 @@ internal fun AssistantScreen(vm: CampusViewModel, nav: NavHostController, notice
                     photo = ""
                     consent = false
                 }, enabled = !action.busy) {
-                    Icon(Icons.Outlined.Close, "移除附件")
+                    Icon(painterResource(R.drawable.campus_icon_close), "移除附件")
                 }
             }
         }
@@ -163,7 +160,7 @@ internal fun AssistantScreen(vm: CampusViewModel, nav: NavHostController, notice
                 focus.clearFocus()
                 picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             }) {
-                Icon(Icons.Outlined.AttachFile, if (photo.isBlank()) "添加照片" else "更换照片")
+                Icon(painterResource(R.drawable.campus_icon_attach_file), if (photo.isBlank()) "添加照片" else "更换照片")
             }
             OutlinedTextField(
                 value = message,
@@ -177,7 +174,7 @@ internal fun AssistantScreen(vm: CampusViewModel, nav: NavHostController, notice
             )
             FilledIconButton(onClick = { send() }, enabled = canSend) {
                 if (action.busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                else Icon(Icons.AutoMirrored.Outlined.Send, "发送")
+                else Icon(painterResource(R.drawable.campus_icon_send), "发送")
             }
         }
     }

@@ -9,6 +9,7 @@ RequiresMountsFor=/srv/campuscats-media
 User=campuscats
 Group=campuscats
 WorkingDirectory=/srv/campuscats/current
+Environment=CAMPUS_SECURE_COOKIE=1
 EnvironmentFile=/etc/campuscats.env
 ExecStart=/srv/campuscats/current/bin/campuscats
 TimeoutStopSec=100

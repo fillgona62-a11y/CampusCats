@@ -7,6 +7,15 @@ import java.time.Instant
 
 class PhotoLocationTest {
     @Test
+    fun unsupportedNativeArchitectureCanUseTheSystemLocationFallback() {
+        assertTrue(supportsAmapNativeLibraries("aarch64"))
+        assertTrue(supportsAmapNativeLibraries("armv7l"))
+        assertFalse(supportsAmapNativeLibraries("x86_64"))
+        assertFalse(supportsAmapNativeLibraries("i686"))
+        assertFalse(supportsAmapNativeLibraries(""))
+    }
+
+    @Test
     fun onlyRecentAccurateFixesBelongToTheShutter() {
         val shutter = Instant.parse("2026-12-07T03:00:00Z")
         val fix = PhotoLocation(41.72, 123.49, "GCJ02", "amap", 8.0, shutter.minusSeconds(4))

@@ -40,6 +40,12 @@ internal val locationPermissions = arrayOf(
 internal fun Context.permitted(permission: String): Boolean =
     ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
 
+internal fun supportsAmapNativeLibraries(architecture: String = System.getProperty("os.arch").orEmpty()): Boolean =
+    when (architecture) {
+        "aarch64", "arm64", "arm64-v8a", "arm", "armv7l", "armv8l", "armeabi-v7a" -> true
+        else -> false
+    }
+
 internal fun Context.mapPrivacy() = getSharedPreferences("campus_map_privacy", Context.MODE_PRIVATE)
 
 internal const val MAP_CONSENT = "consent_v1"
@@ -146,21 +152,27 @@ internal fun foregroundFixes(context: Context) = callbackFlow {
         close()
         return@callbackFlow
     }
-    val networkAllowed = BuildConfig.HAS_AMAP_KEY && app.mapPrivacy().getBoolean(MAP_CONSENT, false)
+    val networkAllowed = BuildConfig.HAS_AMAP_KEY && supportsAmapNativeLibraries() &&
+        app.mapPrivacy().getBoolean(MAP_CONSENT, false)
     var client: AMapLocationClient? = null
+    fun releaseClient() {
+        runCatching { client?.onDestroy() }
+        client = null
+    }
     if (networkAllowed) {
         try {
             AMapLocationClient.updatePrivacyShow(app, true, true)
             AMapLocationClient.updatePrivacyAgree(app, true)
-            client = AMapLocationClient(app)
-            client.setLocationOption(AMapLocationClientOption().apply {
+            val amapClient = AMapLocationClient(app)
+            client = amapClient
+            amapClient.setLocationOption(AMapLocationClientOption().apply {
                 locationMode = AMapLocationClientOption.AMapLocationMode.Hight_Accuracy
                 interval = 1000L
                 isNeedAddress = false
                 isLocationCacheEnable = false
                 isMockEnable = false
             })
-            client.setLocationListener { sample ->
+            amapClient.setLocationListener { sample ->
                 if (sample != null && sample.errorCode == 0 && !sample.isMock && sample.time > 0 &&
                     sample.latitude in -90.0..90.0 && sample.longitude in -180.0..180.0 &&
                     sample.accuracy.isFinite() && sample.accuracy > 0 && sample.coordType in setOf("GCJ02", "WGS84")) {
@@ -168,10 +180,11 @@ internal fun foregroundFixes(context: Context) = callbackFlow {
                         "amap", sample.accuracy.toDouble(), Instant.ofEpochMilli(sample.time)))
                 }
             }
-            client.startLocation()
+            amapClient.startLocation()
         } catch (_: Exception) {
-            client?.onDestroy()
-            client = null
+            releaseClient()
+        } catch (_: LinkageError) {
+            releaseClient()
         }
     }
     val manager = app.getSystemService(LocationManager::class.java)
@@ -188,7 +201,7 @@ internal fun foregroundFixes(context: Context) = callbackFlow {
         override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
     }
     val usingGps = runCatching {
-        if (!manager.isProviderEnabled(LocationManager.GPS_PROVIDER)) false
+        if (manager == null || !manager.isProviderEnabled(LocationManager.GPS_PROVIDER)) false
         else {
             manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, gps, Looper.getMainLooper())
             true
@@ -196,8 +209,8 @@ internal fun foregroundFixes(context: Context) = callbackFlow {
     }.getOrDefault(false)
     if (!usingGps && client == null) close()
     awaitClose {
-        client?.onDestroy()
-        if (usingGps) manager.removeUpdates(gps)
+        releaseClient()
+        if (usingGps) manager?.removeUpdates(gps)
     }
 }
 

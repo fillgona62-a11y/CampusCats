@@ -1,7 +1,10 @@
 package main
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -34,13 +37,21 @@ func (s *server) static(w http.ResponseWriter, r *http.Request) error {
 	}
 	directory := s.webDir
 	cache := "no-store"
+	downloadContentType := ""
 	switch name {
-	case "downloads/CampusCats-Android.apk", "downloads/CampusCats-iOS-Xcode.zip":
+	case "downloads/CampusCats-Android.apk":
+		downloadContentType = "application/vnd.android.package-archive"
+	case "downloads/CampusCats-iOS-Xcode.zip":
+		downloadContentType = "application/zip"
+	case "downloads/android-release.json":
+		downloadContentType = "application/json"
+	case "manifest.webmanifest":
+		w.Header().Set("Content-Type", "application/manifest+json")
+	}
+	if downloadContentType != "" {
 		directory = s.downloadsDir
 		name = path.Base(name)
 		cache = "no-cache"
-	case "manifest.webmanifest":
-		w.Header().Set("Content-Type", "application/manifest+json")
 	}
 	if strings.HasSuffix(name, ".js") {
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
@@ -68,20 +79,31 @@ func (s *server) static(w http.ResponseWriter, r *http.Request) error {
 	if !info.Mode().IsRegular() {
 		return problem(http.StatusNotFound, "文件不存在。")
 	}
-	if cache == "no-cache" {
+	if downloadContentType != "" {
 		w.Header().Set("Content-Disposition", "attachment")
-		if strings.HasSuffix(name, ".apk") {
-			w.Header().Set("Content-Type", "application/vnd.android.package-archive")
-		} else {
-			w.Header().Set("Content-Type", "application/zip")
-		}
+		w.Header().Set("Content-Type", downloadContentType)
 	}
-	w.Header().Set("Cache-Control", cache)
 	modified := info.ModTime()
-	if ext := path.Ext(name); ext == ".html" || ext == ".js" || ext == ".css" {
+	ext := path.Ext(name)
+	if ext == ".html" || ext == ".js" || ext == ".css" {
 		// Release archives may have identical timestamps across different web shells.
 		modified = time.Time{}
 	}
+	if name == "index.html" || name == "manifest.webmanifest" ||
+		!strings.Contains(name, "/") && (ext == ".js" || ext == ".css") {
+		// A release can replace an asset with bytes of the same length and modification time.
+		hash := sha256.New()
+		if _, err := io.Copy(hash, file); err != nil {
+			return err
+		}
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		modified = time.Time{}
+		w.Header().Set("ETag", fmt.Sprintf(`"%x"`, hash.Sum(nil)))
+		cache = "no-cache"
+	}
+	w.Header().Set("Cache-Control", cache)
 	http.ServeContent(w, r, name, modified, file)
 	return nil
 }

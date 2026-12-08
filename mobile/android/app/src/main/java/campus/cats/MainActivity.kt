@@ -13,6 +13,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,14 +30,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.AutoStories
-import androidx.compose.material.icons.outlined.CameraAlt
-import androidx.compose.material.icons.outlined.Forum
-import androidx.compose.material.icons.automirrored.outlined.MenuBook
-import androidx.compose.material.icons.outlined.PersonOutline
-import androidx.compose.material.icons.outlined.Pets
+import androidx.annotation.DrawableRes
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -56,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -70,10 +65,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
@@ -92,11 +87,47 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-internal val Ink = Color(0xFF252D25)
-internal val Paper = Color(0xFFFFF8EE)
 internal val Forest = Color(0xFF284437)
-internal val Clay = Color(0xFF984C30)
-internal val Sand = Color(0xFFF0E5D4)
+
+private val CampusLightColors = lightColorScheme(
+    primary = Forest,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFDDEADF),
+    onPrimaryContainer = Forest,
+    secondary = Color(0xFF984C30),
+    secondaryContainer = Color(0xFFF0D5C3),
+    onSecondaryContainer = Color(0xFF622B19),
+    background = Color(0xFFFFF8EE),
+    surface = Color(0xFFFFF8EE),
+    onBackground = Color(0xFF252D25),
+    onSurface = Color(0xFF252D25),
+    surfaceVariant = Color(0xFFF0E5D4),
+    onSurfaceVariant = Color(0xFF625D51),
+    surfaceContainerLow = Color(0xFFFFFCF6),
+    surfaceContainer = Color(0xFFF8EEDE),
+    outline = Color(0xFF887D6E),
+)
+
+private val CampusDarkColors = darkColorScheme(
+    primary = Color(0xFFB2DBBD),
+    onPrimary = Color(0xFF183724),
+    primaryContainer = Color(0xFF2E4E3B),
+    onPrimaryContainer = Color(0xFFDCFAE2),
+    secondary = Color(0xFFF4B79C),
+    onSecondary = Color(0xFF4F2618),
+    secondaryContainer = Color(0xFF654033),
+    onSecondaryContainer = Color(0xFFFFDBCC),
+    background = Color(0xFF161D18),
+    surface = Color(0xFF161D18),
+    onBackground = Color(0xFFE3ECE2),
+    onSurface = Color(0xFFE3ECE2),
+    surfaceVariant = Color(0xFF363F37),
+    onSurfaceVariant = Color(0xFFC3CEC1),
+    surfaceContainerLow = Color(0xFF202922),
+    surfaceContainer = Color(0xFF28332B),
+    surfaceContainerHigh = Color(0xFF333F35),
+    outline = Color(0xFFA1ACA0),
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -104,14 +135,9 @@ class MainActivity : ComponentActivity() {
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         enableEdgeToEdge()
         setContent {
-            MaterialTheme(
-                colorScheme = lightColorScheme(
-                    primary = Forest, onPrimary = Color.White, primaryContainer = Color(0xFFDDEADF),
-                    secondary = Clay, secondaryContainer = Color(0xFFF0D5C3),
-                    surface = Paper, background = Paper, onSurface = Ink,
-                    surfaceContainer = Color(0xFFF8EEDE), outline = Color(0xFF887D6E)
-                )
-            ) { CampusApp() }
+            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) CampusDarkColors else CampusLightColors) {
+                CampusApp()
+            }
         }
     }
 }
@@ -183,14 +209,14 @@ internal class CampusViewModel(application: Application) : AndroidViewModel(appl
     }
 }
 
-private data class Tab(val route: String, val label: String, val icon: ImageVector)
+private data class Tab(val route: String, val label: String, @DrawableRes val icon: Int)
 
 private val tabs = listOf(
-    Tab("home", "日记", Icons.Outlined.AutoStories),
-    Tab("atlas", "图鉴", Icons.AutoMirrored.Outlined.MenuBook),
-    Tab("capture", "拍照", Icons.Outlined.CameraAlt),
-    Tab("community", "社区", Icons.Outlined.Forum),
-    Tab("me", "我的", Icons.Outlined.PersonOutline)
+    Tab("home", "日记", R.drawable.campus_icon_auto_stories),
+    Tab("atlas", "图鉴", R.drawable.campus_icon_menu_book),
+    Tab("capture", "拍照", R.drawable.campus_icon_camera_alt),
+    Tab("community", "社区", R.drawable.campus_icon_forum),
+    Tab("me", "我的", R.drawable.campus_icon_person_outline)
 )
 private val tabRoutes = tabs.map(Tab::route).toSet()
 
@@ -234,7 +260,8 @@ private fun CampusApp(vm: CampusViewModel = viewModel()) {
     CapturePermissionIntro()
 
     Scaffold(
-        containerColor = Paper,
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(snackbars) },
         topBar = {
@@ -245,25 +272,25 @@ private fun CampusApp(vm: CampusViewModel = viewModel()) {
                 navigationIcon = {
                     if (current != null && current !in tabRoutes) {
                         IconButton(onClick = { nav.popBackStack() }) {
-                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回")
+                            Icon(painterResource(R.drawable.campus_icon_arrow_back), "返回")
                         }
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
             )
         },
         bottomBar = {
             if (!keyboardCoversBottom) {
-                NavigationBar(containerColor = Paper) {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                     tabs.forEach { tab ->
                         NavigationBarItem(
                             selected = tab.route == activeTab,
                             onClick = { nav.open(tab.route) },
-                            icon = { Icon(tab.icon, contentDescription = null) },
+                            icon = { Icon(painterResource(tab.icon), contentDescription = null) },
                             label = { Text(tab.label) },
                             colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = Forest,
-                                selectedTextColor = Forest,
+                                selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
                                 indicatorColor = MaterialTheme.colorScheme.primaryContainer
                             )
                         )
@@ -381,7 +408,10 @@ internal fun Page(content: @Composable ColumnScope.() -> Unit) {
 internal fun Panel(content: @Composable ColumnScope.() -> Unit) {
     Card(
         shape = RoundedCornerShape(23.dp), modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFCF6))
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        )
     ) {
         Column(Modifier.padding(17.dp), verticalArrangement = Arrangement.spacedBy(9.dp), content = content)
     }
@@ -390,7 +420,7 @@ internal fun Panel(content: @Composable ColumnScope.() -> Unit) {
 @Composable
 internal fun Heading(title: String, detail: String? = null) {
     Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-    if (!detail.isNullOrBlank()) Text(detail, style = MaterialTheme.typography.bodyMedium, color = Color(0xFF625D51))
+    if (!detail.isNullOrBlank()) Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
@@ -442,9 +472,9 @@ internal fun CampusPhoto(vm: CampusViewModel, path: String, label: String, modif
         value = null
         if (path.isNotBlank()) value = vm.api.image(path)
     }
-    Box(modifier.fillMaxWidth().background(Sand), contentAlignment = Alignment.Center) {
+    Box(modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
         val image = bitmap
-        if (image == null) Icon(Icons.Outlined.Pets, null, tint = Forest)
+        if (image == null) Icon(painterResource(R.drawable.campus_icon_pets), null, tint = MaterialTheme.colorScheme.primary)
         else Image(image.asImageBitmap(), label, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     }
 }

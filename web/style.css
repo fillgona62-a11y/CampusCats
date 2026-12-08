@@ -182,7 +182,7 @@ a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,te
   position:absolute;
   left:.5rem;
   top:-90px;
-  z-index:30;
+  z-index:50;
   background:white;
   padding:.6rem;
 }
@@ -211,6 +211,8 @@ a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,te
 .brand {
   display:flex;
   align-items:center;
+  min-width:44px;
+  min-height:44px;
   gap:10px;
   text-decoration:none;
   flex-shrink:0;
@@ -293,6 +295,11 @@ a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,te
 }
 
 #primary a {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  min-width:44px;
+  min-height:44px;
   padding:25px 0;
   color:var(--muted);
   border-bottom:2px solid transparent;
@@ -993,7 +1000,7 @@ select {
 }
 
 .recap {
-  background:#f0efd9;
+  background:var(--ginger-soft);
 }
 
 .recap .compare {
@@ -1618,7 +1625,6 @@ html.chat-open { overflow:hidden; }
 }
 @media(max-width:620px) {
   .mast-inner { min-height:54px; gap:10px; }
-  .account { min-height:40px; }
   .field-counts { margin:4px 0 12px; }
   .field-links { column-gap:18px; }
   #content[data-page=home] { padding-bottom:calc(78px + env(safe-area-inset-bottom)); }
@@ -1666,6 +1672,8 @@ html.chat-open { overflow:hidden; }
   --ginger:#d9822b;
   --ginger-soft:#fdf1e4;
   --ginger-ink:#8c4a0c;
+  --ginger-badge-bg:#8c4a0c;
+  --ginger-badge-fg:#fffef8;
   --brand-mark:#dbec91;
   --focus-ring:rgba(22,63,55,.28);
   --shadow-sm:0 2px 8px rgba(22,63,55,.06);
@@ -1743,7 +1751,8 @@ body {
   border-color:var(--deep);
 }
 .account {
-  min-height:40px;
+  min-width:44px;
+  min-height:44px;
   padding:0 14px;
   border-radius:999px;
   border:1px solid var(--line);
@@ -1814,7 +1823,7 @@ body {
 }
 .photo-lookup > .icon:first-child,
 .home-agent-btn > .icon:first-child {
-  color:var(--ginger);
+  color:var(--ginger-ink);
   flex-shrink:0;
 }
 .photo-lookup > .icon:last-child,
@@ -1952,7 +1961,7 @@ body {
   border:1px solid rgba(217,130,43,.32);
 }
 .recap h2 span {
-  color:var(--ginger);
+  color:var(--ginger-ink);
   font-weight:700;
 }
 
@@ -1994,6 +2003,8 @@ body {
     --ginger:#e89948;
     --ginger-soft:#2c2216;
     --ginger-ink:#f2b677;
+    --ginger-badge-bg:#e89948;
+    --ginger-badge-fg:#0f1f1b;
     --brand-mark:#0f1f1b;
     --focus-ring:rgba(205,226,126,.34);
     --shadow-sm:0 2px 10px rgba(0,0,0,.28);
@@ -2095,8 +2106,8 @@ body {
   background:var(--ginger-soft);
 }
 .record-badge.weak {
-  background:var(--ginger);
-  color:#fffef8;
+  background:var(--ginger-badge-bg);
+  color:var(--ginger-badge-fg);
 }
 .preset-bar {
   display:flex;

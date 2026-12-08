@@ -4,8 +4,10 @@ import hashlib
 import json
 import os
 import re
+import struct
 import subprocess
 import tempfile
+import zipfile
 from pathlib import Path
 
 
@@ -38,14 +40,53 @@ def read_metadata(path):
     return data
 
 
+def tool_path(tools, name):
+    program = tools / name
+    for suffix in (".exe", ".bat"):
+        if program.with_suffix(suffix).is_file():
+            return program.with_suffix(suffix)
+    return program
+
+
+def verify_native_layout(apk, tools):
+    """Check the mapping alignment of every 64-bit native library in an APK."""
+    subprocess.run([str(tool_path(tools, "zipalign")), "-c", "-P", "16", "4", str(apk)], check=True)
+    with zipfile.ZipFile(apk) as contents:
+        names = [
+            name for name in contents.namelist()
+            if re.fullmatch(r"lib/(?:arm64-v8a|x86_64)/[^/]+\.so", name)
+        ]
+        if not any(name.startswith("lib/arm64-v8a/") for name in names):
+            raise ValueError("APK is missing the arm64-v8a native libraries.")
+        for name in names:
+            # An ELF64 little-endian program header is 56 bytes long. This is
+            # the format of the arm64-v8a and x86_64 libraries packaged here.
+            with contents.open(name) as binary:
+                header = binary.read(64)
+                if len(header) != 64 or header[:6] != b"\x7fELF\x02\x01":
+                    raise ValueError(f"Invalid ELF64 library: {name}")
+                program_offset = struct.unpack_from("<Q", header, 32)[0]
+                entry_size, count = struct.unpack_from("<HH", header, 54)
+                if program_offset < 64 or entry_size != 56 or count == 0:
+                    raise ValueError(f"Invalid ELF program header: {name}")
+                binary.seek(program_offset)
+                has_load = False
+                for _ in range(count):
+                    entry = binary.read(entry_size)
+                    if len(entry) != entry_size:
+                        raise ValueError(f"Truncated ELF program header: {name}")
+                    kind, _, offset, address, _, _, _, alignment = struct.unpack("<IIQQQQQQ", entry)
+                    if kind == 1:  # PT_LOAD
+                        has_load = True
+                        if alignment < 16384 or (address - offset) % 16384:
+                            raise ValueError(f"Native library is not 16 KB aligned: {name} (0x{alignment:x}).")
+                if not has_load:
+                    raise ValueError(f"No loadable segments in ELF library: {name}")
+
+
 def describe(apk, tools):
     def run(tool, *args):
-        program = tools / tool
-        for suffix in (".exe", ".bat"):
-            if program.with_suffix(suffix).is_file():
-                program = program.with_suffix(suffix)
-                break
-        return subprocess.check_output([str(program), *args], encoding="utf-8", errors="replace")
+        return subprocess.check_output([str(tool_path(tools, tool)), *args], encoding="utf-8", errors="replace")
 
     certificate = run("apksigner", "verify", "--print-certs", str(apk))
     signers = {value.lower() for value in
@@ -122,6 +163,7 @@ def main():
     operation = parser.add_mutually_exclusive_group()
     operation.add_argument("--publish", type=Path, help="Verify the public Release attachment and update metadata.")
     operation.add_argument("--verify-candidate", type=Path, help="Verify a signed upgrade APK without publishing.")
+    operation.add_argument("--check-native", type=Path, help="Check 16 KB alignment of a local APK, including unsigned builds.")
     operation.add_argument("--tag", help="Require the published APK version to match this release tag.")
     parser.add_argument("--baseline-apk", type=Path, help="Use this copy to verify the existing public APK.")
     parser.add_argument("--github-repository", default=os.environ.get("GITHUB_REPOSITORY"))
@@ -134,6 +176,10 @@ def main():
     if args.write_candidate_manifest and args.verify_candidate is None:
         parser.error("--write-candidate-manifest requires --verify-candidate.")
     try:
+        if args.check_native is not None:
+            verify_native_layout(args.check_native, args.build_tools)
+            print("APK native libraries support 16 KB alignment.")
+            return
         published = read_metadata(METADATA)
         verify_baseline(published, args)
         candidate_path = args.verify_candidate or args.publish
@@ -144,6 +190,7 @@ def main():
             return
         candidate = describe(candidate_path, args.build_tools)
         verify_source_version(candidate)
+        verify_native_layout(candidate_path, args.build_tools)
         if not VERSION.fullmatch(candidate["version_name"]):
             raise ValueError("Use a numeric MAJOR.MINOR.PATCH Android version name.")
         if args.candidate_manifest is not None and read_metadata(args.candidate_manifest) != candidate:
@@ -171,7 +218,7 @@ def main():
         verify_release_asset(args.github_repository, candidate, args.build_tools, require_manifest=True)
         write_metadata(METADATA, candidate)
         print(f"Updated metadata for Android {candidate['version_name']} ({candidate['version_code']}).")
-    except (OSError, subprocess.CalledProcessError, ValueError) as exc:
+    except (OSError, subprocess.CalledProcessError, ValueError, zipfile.BadZipFile) as exc:
         parser.exit(1, f"{exc}\n")
 
 

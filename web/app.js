@@ -112,10 +112,18 @@ function chrome(page, requested = '') {
     const active = path === 'atlas/favorites' ? 'me' : sectionByPage[current] || current;
     const capturePath = installedAndroid && !session ? 'device-capture' : 'capture';
     for (const id of ['primary', 'mobile']) {
-        document.getElementById(id).innerHTML = navItems.map(([key, text, symbol]) =>
-            `<a href="#${key === 'capture' ? capturePath : key}" ${key === active ? 'aria-current="page"' : ''}>
-                ${id === 'mobile' ? icon(symbol) : ''}<span>${text}</span></a>`
-        ).join('');
+        const nav = document.getElementById(id);
+        if (!nav.childElementCount) {
+            nav.innerHTML = navItems.map(([, text, symbol]) =>
+                `<a>${id === 'mobile' ? icon(symbol) : ''}<span>${text}</span></a>`
+            ).join('');
+        }
+        navItems.forEach(([key], index) => {
+            const link = nav.children[index];
+            link.href = '#' + (key === 'capture' ? capturePath : key);
+            if (key === active) link.setAttribute('aria-current', 'page');
+            else link.removeAttribute('aria-current');
+        });
     }
     document.getElementById('account').innerHTML = icon('user') + esc(session?.nickname || '登录');
     document.getElementById('account').href = session ? '#me' : '#login/me';
@@ -450,11 +458,21 @@ async function loadFeed(overview) {
     }
 }
 
-function paintJournal(version, page, shared, render) {
+function focusRouteContent() {
+    if (!main.contains(document.activeElement)) main.focus({ preventScroll: true });
+}
+
+function clearJournalTransition() {
+    document.documentElement.classList.remove('journal-transition');
+    main.style.viewTransitionName = '';
+    main.querySelectorAll('[data-journal-photo]').forEach(photo => { photo.style.viewTransitionName = ''; });
+}
+
+function paintJournal(version, page, shared, render, focusAfterRoute) {
     const previous = main.dataset.page;
     const betweenFeedAndDiary = (previous === 'home' && page === 'journal') || (previous === 'journal' && page === 'home');
     const photoSelector = '[data-journal-photo="' + shared + '"]';
-    const source = previous === 'home' && lastFeedPhoto?.matches(photoSelector)
+    const source = previous === 'home' && lastFeedPhoto?.isConnected && lastFeedPhoto.matches(photoSelector)
         ? lastFeedPhoto : main.querySelector(photoSelector);
     const motion = !matchMedia('(prefers-reduced-motion: reduce)').matches;
     const animate = betweenFeedAndDiary && motion && typeof document.startViewTransition === 'function';
@@ -468,7 +486,7 @@ function paintJournal(version, page, shared, render) {
             window.scrollTo(0, 0);
             main.querySelector('.selected-entry:not(:first-child)')?.scrollIntoView({ block: 'start' });
         }
-        if (document.activeElement === document.body) main.focus({ preventScroll: true });
+        if (focusAfterRoute) focusRouteContent();
         if (animate && source) {
             const target = main.querySelector(photoSelector);
             if (target) target.style.viewTransitionName = 'journal-photo';
@@ -480,6 +498,7 @@ function paintJournal(version, page, shared, render) {
         draw();
         return;
     }
+    document.documentElement.classList.add('journal-transition');
     main.style.viewTransitionName = 'journal-page';
     if (source) source.style.viewTransitionName = 'journal-photo';
     const transition = document.startViewTransition(draw);
@@ -487,15 +506,18 @@ function paintJournal(version, page, shared, render) {
     const finish = () => {
         if (journalTransition !== transition) return;
         journalTransition = null;
-        main.style.viewTransitionName = '';
-        main.querySelectorAll('[data-journal-photo]').forEach(photo => { photo.style.viewTransitionName = ''; });
+        clearJournalTransition();
     };
     transition.finished.then(finish, finish);
 }
 
-async function route() {
+async function route({ focusAfterRoute = false } = {}) {
     const version = ++serial;
-    journalTransition?.skipTransition();
+    if (journalTransition) {
+        journalTransition.skipTransition();
+        journalTransition = null;
+        clearJournalTransition();
+    }
     if (clean) {
         clean();
         clean = null;
@@ -624,7 +646,9 @@ async function route() {
             const data = await api('/cats/' + id);
             if (version !== serial) return;
             diarySelection = /^\d{1,18}$/.test(parts[2] || '') ? Number(parts[2]) : 0;
-            paintJournal(version, 'journal', diarySelection, () => { clean = diaryPage(main, data, session, diarySelection); });
+            paintJournal(version, 'journal', diarySelection, () => {
+                clean = diaryPage(main, data, session, diarySelection);
+            }, focusAfterRoute);
             return;
         }
         if (page === 'review') {
@@ -651,7 +675,7 @@ async function route() {
             const [overview, feed] = await Promise.allSettled([overviewRequest, loadFeed(overviewRequest)]);
             if (version !== serial) return;
             const retry = overview.status === 'rejected' || feed.status === 'rejected' ? route : null;
-            paintJournal(version, 'home', diarySelection, () => showFeed(feed.value, overview.value, retry));
+            paintJournal(version, 'home', diarySelection, () => showFeed(feed.value, overview.value, retry), focusAfterRoute);
             return;
         }
         const [result, favorites] = await Promise.all([
@@ -671,8 +695,15 @@ async function route() {
             bindAndroidOrigin(main);
         }
     }
+    finally {
+        if (focusAfterRoute && version === serial && !journalTransition) focusRouteContent();
+    }
 }
-window.addEventListener('hashchange', route);
+document.querySelector('.skip').addEventListener('click', event => {
+    event.preventDefault();
+    main.focus();
+});
+window.addEventListener('hashchange', () => route({ focusAfterRoute: true }));
 for (const id of ['primary', 'mobile']) {
     document.getElementById(id).addEventListener('click', event => {
         if (event.target.closest('a[href="#home"]') && main.dataset.page === 'home') {

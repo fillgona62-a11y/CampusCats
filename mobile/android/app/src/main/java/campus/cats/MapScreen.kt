@@ -1,8 +1,10 @@
 package campus.cats
 
 import android.Manifest
+import android.content.Context
 import android.graphics.Color
 import android.os.Bundle
+import android.util.Log
 import android.view.MotionEvent
 import android.widget.FrameLayout
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -39,6 +41,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation.NavHostController
+import com.amap.api.maps.AMap
 import com.amap.api.maps.CameraUpdateFactory
 import com.amap.api.maps.MapsInitializer
 import com.amap.api.maps.TextureMapView
@@ -49,6 +52,28 @@ import com.amap.api.maps.model.TextOptions
 import org.json.JSONObject
 
 private val campusCenter = LatLng(41.727829, 123.493886)
+
+private inline fun <T> amapCall(action: () -> T): T? = try {
+    action()
+} catch (error: Throwable) {
+    if (error !is RuntimeException && error !is LinkageError) throw error
+    Log.w("CampusMap", "Native map call failed (${error.javaClass.simpleName})")
+    null
+}
+
+private fun createCampusMap(context: Context): Pair<TextureMapView, AMap>? {
+    var view: TextureMapView? = null
+    val result = amapCall {
+        MapsInitializer.updatePrivacyShow(context.applicationContext, true, true)
+        MapsInitializer.updatePrivacyAgree(context.applicationContext, true)
+        val created = TextureMapView(context)
+        view = created
+        created.onCreate(Bundle())
+        created to checkNotNull(created.map)
+    }
+    if (result == null) view?.let { amapCall(it::onDestroy) }
+    return result
+}
 
 @Composable
 internal fun MapScreen() {
@@ -100,8 +125,8 @@ internal fun LocationPicker(initial: PhotoLocation?, dismiss: () -> Unit, select
         title = { Text("选择目击位置") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("拖动地图，把目击位置对准中心。")
                 AmapAccess {
+                    Text("拖动地图，把目击位置对准中心。")
                     InteractiveCampusMap(Modifier.height(320.dp), initial, pick = selected)
                 }
             }
@@ -118,6 +143,7 @@ private fun AmapAccess(content: @Composable () -> Unit) {
     var ask by rememberSaveable { mutableStateOf(false) }
     when {
         !BuildConfig.HAS_AMAP_KEY -> Text("此安装包未启用高德地图。")
+        !supportsAmapNativeLibraries() -> Text("此设备无法加载原生高德地图。")
         consent -> content()
         else -> Button(onClick = { ask = true }) { Text("启用高德地图") }
     }
@@ -146,30 +172,40 @@ private fun InteractiveCampusMap(
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
-    val view = remember(context) {
-        MapsInitializer.updatePrivacyShow(context.applicationContext, true, true)
-        MapsInitializer.updatePrivacyAgree(context.applicationContext, true)
-        TextureMapView(context).apply { onCreate(Bundle()) }
+    val cameraPoint = remember(point, context) { amapCall { point?.mapPoint(context) ?: campusCenter } }
+    val campusMap = remember(context, cameraPoint != null) { cameraPoint?.let { createCampusMap(context) } }
+    var mapFailed by remember(campusMap) { mutableStateOf(false) }
+    if (cameraPoint == null || campusMap == null || mapFailed) {
+        val message = if (pick == null) "原生高德地图暂不可用。" else "地图暂不可用，可以返回填写地点。"
+        Text(message, modifier)
+        return
     }
-    val cameraPoint = remember(point, context) { point?.mapPoint(context) ?: campusCenter }
+    val (view, map) = campusMap
+    fun updateMap(action: () -> Unit) {
+        if (!mapFailed && amapCall(action) == null) mapFailed = true
+    }
     val zoom = if (point != null || pick != null) 18f else 16f
     LaunchedEffect(view, cameraPoint, pick != null) {
-        view.map.clear()
-        view.map.uiSettings.isZoomControlsEnabled = true
-        view.map.uiSettings.isScaleControlsEnabled = true
-        view.map.uiSettings.isMyLocationButtonEnabled = false
-        view.map.moveCamera(CameraUpdateFactory.newLatLngZoom(cameraPoint, zoom))
-        if (point != null && pick == null) view.map.addMarker(MarkerOptions().position(cameraPoint).title("目击位置"))
+        updateMap {
+            map.clear()
+            map.uiSettings.isZoomControlsEnabled = true
+            map.uiSettings.isScaleControlsEnabled = true
+            map.uiSettings.isMyLocationButtonEnabled = false
+            map.moveCamera(CameraUpdateFactory.newLatLngZoom(cameraPoint, zoom))
+            if (point != null && pick == null) map.addMarker(MarkerOptions().position(cameraPoint).title("目击位置"))
+        }
     }
     LaunchedEffect(view, places, point) {
         if (point == null || pick != null) return@LaunchedEffect
-        places.forEach { place ->
-            val label = PhotoLocation.read(place)?.copy(crs = "GCJ02") ?: return@forEach
-            if (kotlin.math.abs(label.latitude - cameraPoint.latitude) < .002 &&
-                kotlin.math.abs(label.longitude - cameraPoint.longitude) < .0025) {
-                val name = place.text("name") + if (place.optBoolean("estimated")) "（参考）" else ""
-                view.map.addText(TextOptions().position(label.mapPoint(context)).text(name)
-                    .fontSize(23).fontColor(Color.rgb(26, 57, 43)).backgroundColor(Color.argb(225, 255, 255, 255)))
+        updateMap {
+            places.forEach { place ->
+                val label = PhotoLocation.read(place)?.copy(crs = "GCJ02") ?: return@forEach
+                if (kotlin.math.abs(label.latitude - cameraPoint.latitude) < .002 &&
+                    kotlin.math.abs(label.longitude - cameraPoint.longitude) < .0025) {
+                    val name = place.text("name") + if (place.optBoolean("estimated")) "（参考）" else ""
+                    map.addText(TextOptions().position(label.mapPoint(context)).text(name)
+                        .fontSize(23).fontColor(Color.rgb(26, 57, 43)).backgroundColor(Color.argb(225, 255, 255, 255)))
+                }
             }
         }
     }
@@ -181,29 +217,30 @@ private fun InteractiveCampusMap(
         if (permitted) locating = true else message = "开启精确位置权限后可定位。"
     }
     DisposableEffect(view, owner) {
-        if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) view.onResume()
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     permitted = context.permitted(Manifest.permission.ACCESS_FINE_LOCATION)
-                    view.onResume()
+                    updateMap(view::onResume)
                 }
-                Lifecycle.Event.ON_PAUSE -> view.onPause()
+                Lifecycle.Event.ON_PAUSE -> updateMap(view::onPause)
                 else -> Unit
             }
         }
         owner.lifecycle.addObserver(observer)
         onDispose {
             owner.lifecycle.removeObserver(observer)
-            view.map.isMyLocationEnabled = false
-            if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) view.onPause()
-            view.onDestroy()
+            if (showCurrent) amapCall { map.isMyLocationEnabled = false }
+            if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) amapCall(view::onPause)
+            amapCall(view::onDestroy)
         }
     }
     LaunchedEffect(view, permitted, showCurrent) {
         if (showCurrent) {
-            view.map.setMyLocationStyle(MyLocationStyle().myLocationType(MyLocationStyle.LOCATION_TYPE_LOCATION_ROTATE_NO_CENTER))
-            view.map.isMyLocationEnabled = permitted
+            updateMap {
+                map.setMyLocationStyle(MyLocationStyle().myLocationType(MyLocationStyle.LOCATION_TYPE_LOCATION_ROTATE_NO_CENTER))
+                map.isMyLocationEnabled = permitted
+            }
         }
     }
     LaunchedEffect(view, locating) {
@@ -212,7 +249,7 @@ private fun InteractiveCampusMap(
             if (fix == null) message = "暂时无法取得精确位置。"
             else {
                 message = ""
-                view.map.animateCamera(CameraUpdateFactory.newLatLngZoom(fix.mapPoint(context), 18f))
+                updateMap { map.animateCamera(CameraUpdateFactory.newLatLngZoom(fix.mapPoint(context), 18f)) }
             }
             locating = false
         }
@@ -234,14 +271,15 @@ private fun InteractiveCampusMap(
             Button(modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 30.dp), onClick = {
                 when {
                     pick != null -> {
-                        val center = view.map.cameraPosition.target
-                        pick(PhotoLocation(center.latitude, center.longitude, "GCJ02", "manual"))
+                        val center = amapCall { map.cameraPosition.target }
+                        if (center == null) mapFailed = true
+                        else pick(PhotoLocation(center.latitude, center.longitude, "GCJ02", "manual"))
                     }
                     showCurrent -> {
                         message = ""
                         if (permitted) locating = true else permissions.launch(locationPermissions)
                     }
-                    else -> view.map.animateCamera(CameraUpdateFactory.newLatLngZoom(cameraPoint, zoom))
+                    else -> updateMap { map.animateCamera(CameraUpdateFactory.newLatLngZoom(cameraPoint, zoom)) }
                 }
             }) {
                 Text(when {

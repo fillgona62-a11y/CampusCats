@@ -1,11 +1,17 @@
-# Install inside nginx's http context. Replace the domain, certificate paths and private IP.
-map $upstream_http_cache_control $campus_media_cache {
-    default $upstream_http_cache_control;
+# Install in nginx's http context. Replace the domain, certificate paths and private IP.
+# Install nginx-response-headers.conf.example at the include path below.
+map $upstream_http_cache_control $campus_media_cache_fallback {
     ""      "private, no-store";
+    default "";
 }
-map $upstream_http_etag $campus_media_etag {
-    default $upstream_http_etag;
-    ""      "";
+map $uri $campus_shell_file {
+    /       /index.html;
+    default $uri;
+}
+# The Web SDK requests log/init as JSONP. The provider labels that reply as octet-stream.
+map "$upstream_status|$upstream_http_content_type|$arg_callback" $campus_amap_log_type {
+    default $upstream_http_content_type;
+    "~*^200[|]application/octet-stream(?:;[^|]*)?[|][A-Za-z_$][A-Za-z0-9_$]*(?:[.][A-Za-z_$][A-Za-z0-9_$]*)*$" "application/javascript; charset=utf-8";
 }
 
 upstream campus_api {
@@ -15,34 +21,63 @@ upstream campus_api {
 server {
     listen 80;
     server_name cats.school.example;
+    server_tokens off;
     return 308 https://cats.school.example$request_uri;
 }
 server {
     listen 443 ssl;
+    http2 on;
     server_name cats.school.example;
+    server_tokens off;
     ssl_certificate /etc/letsencrypt/live/cats.school.example/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/cats.school.example/privkey.pem;
     root /srv/campuscats/current/web;
     index index.html;
     client_max_body_size 9m;
     keepalive_timeout 65;
-    add_header X-Content-Type-Options nosniff always;
-    add_header Referrer-Policy strict-origin-when-cross-origin always;
+    include /etc/nginx/snippets/campuscats-response-headers.conf;
     gzip on;
+    gzip_vary on;
     gzip_types text/css application/javascript application/json text/javascript;
+
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_hide_header X-Content-Type-Options;
+    proxy_hide_header Referrer-Policy;
+    proxy_cookie_flags campus_session secure;
+    proxy_connect_timeout 15s;
+    proxy_send_timeout 90s;
+    proxy_read_timeout 90s;
+    proxy_next_upstream error timeout http_502 http_503 http_504;
+
     location / {
         try_files $uri $uri/ =404;
     }
-    location ~ ^/(?:index\.html|[a-z0-9_-]+\.(?:css|js))$ {
-        # The release archive may give shell files identical modification times.
+    location ~ ^/(?:index\.html|manifest\.webmanifest|[a-z0-9_-]+\.(?:css|js))?$ {
+        # Go validates these by content, even when release archive timestamps match.
+        proxy_intercept_errors on;
+        error_page 502 503 504 = @campus_shell_local;
+        proxy_pass http://campus_api;
+    }
+    location @campus_shell_local {
+        # Keep the shell reachable if the application is down.
+        types {
+            text/html html;
+            text/css css;
+            application/javascript js;
+            application/manifest+json webmanifest;
+        }
         etag off;
         if_modified_since off;
-        add_header Cache-Control "no-cache" always;
-        add_header X-Content-Type-Options nosniff always;
-        add_header Referrer-Policy strict-origin-when-cross-origin always;
-        try_files $uri =404;
+        include /etc/nginx/snippets/campuscats-response-headers.conf;
+        add_header Cache-Control "no-store" always;
+        try_files $campus_shell_file =404;
     }
-    location /downloads/ {
+    location ^~ /downloads/ {
         # Populate the inactive release directory with deploy/fetch-android-apk.py before switching current.
         alias /srv/campuscats/current/downloads/;
         types {
@@ -51,24 +86,12 @@ server {
             application/zip zip;
         }
         default_type application/octet-stream;
+        include /etc/nginx/snippets/campuscats-response-headers.conf;
         add_header Content-Disposition "attachment";
         add_header Cache-Control "no-cache";
     }
-    location = /manifest.webmanifest {
-        default_type application/manifest+json;
-    }
     location ~ ^/(api|media)/ {
         proxy_pass http://campus_api;
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
-        proxy_set_header Host $http_host;
-        proxy_set_header X-Forwarded-Proto https;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $remote_addr;
-        proxy_connect_timeout 15s;
-        proxy_send_timeout 90s;
-        proxy_read_timeout 90s;
-        proxy_next_upstream error timeout http_502 http_503 http_504;
     }
     # 启用高德代理后取消注释。私有配置参见 amap-nginx.conf.example。
     # include /etc/nginx/private/campuscats-amap.conf;
@@ -78,8 +101,9 @@ server {
         alias /srv/campuscats-media/;
         types { image/jpeg jpg; }
         etag off;
-        add_header ETag $campus_media_etag always;
-        add_header Cache-Control $campus_media_cache always;
-        add_header X-Content-Type-Options nosniff always;
+        include /etc/nginx/snippets/campuscats-response-headers.conf;
+        # Nginx carries Cache-Control across X-Accel-Redirect, but needs the upstream ETag here.
+        add_header ETag $upstream_http_etag always;
+        add_header Cache-Control $campus_media_cache_fallback always;
     }
 }

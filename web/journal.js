@@ -114,7 +114,7 @@ export function diaryPage(main, { cat, sightings }, session, selected) {
     main.innerHTML = `<div class="journal-layout journal-detail">
         <div class="journal-topline">${back('#home', '校园日记')}<a class="link" href="#cat/${id}">查看档案 ${icon('chevron')}</a></div>
         <div class="journal-profile">
-            ${img(cat.thumbnail_url || cat.photo_url, '', 'class="journal-avatar"')}
+            ${img(cat.thumbnail_url || cat.photo_url, '', 'class="journal-avatar" aria-hidden="true"')}
             <div><h1>${esc(cat.name)}</h1><p>${[cat.coat, cat.area].filter(Boolean).map(esc).join(' · ')}</p></div>
             ${favorite}
         </div>
