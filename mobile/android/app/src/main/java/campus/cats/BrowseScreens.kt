@@ -1,13 +1,19 @@
 package campus.cats
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.res.Configuration
 import android.os.SystemClock
 import android.util.Patterns
+import android.view.WindowManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -15,13 +21,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,9 +42,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -45,19 +62,37 @@ import org.json.JSONObject
 
 @Composable
 internal fun HomeScreen(vm: CampusViewModel, nav: NavHostController) {
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     DataPage(vm, "/home") { home ->
         Page {
             val headline = home.items("cats").firstOrNull()
-            Column(Modifier.clip(RoundedCornerShape(28.dp)).background(Forest)) {
-                headline?.let {
-                    CampusPhoto(vm, it.text("photo_url"), it.text("name"), Modifier.height(216.dp))
+            val statsText = "沈阳理工大学 · ${home.optJSONObject("stats")?.optInt("cats") ?: 0} 只已记录"
+            if (isLandscape && headline != null) {
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(Forest),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CampusPhoto(vm, headline.text("photo_url"), headline.text("name"), Modifier.weight(1f).height(168.dp))
+                    Column(Modifier.weight(1f).padding(19.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("校园猫日记", color = Color.White, style = MaterialTheme.typography.headlineSmall)
+                        Text(statsText, color = Color(0xFFDCE9DC))
+                        OutlinedButton(onClick = { nav.open("cat/" + headline.optLong("id")) }) {
+                            Text("认识" + headline.text("name"), color = Color.White)
+                        }
+                    }
                 }
-                Column(Modifier.padding(19.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("校园猫日记", color = Color.White, style = MaterialTheme.typography.headlineMedium)
-                    Text("沈阳理工大学 · ${home.optJSONObject("stats")?.optInt("cats") ?: 0} 只已记录", color = Color(0xFFDCE9DC))
+            } else {
+                Column(Modifier.clip(RoundedCornerShape(28.dp)).background(Forest)) {
                     headline?.let {
-                        TextButton(onClick = { nav.open("cat/" + it.optLong("id")) }) {
-                            Text("认识" + it.text("name"), color = Color.White)
+                        CampusPhoto(vm, it.text("photo_url"), it.text("name"), Modifier.height(216.dp))
+                    }
+                    Column(Modifier.padding(19.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("校园猫日记", color = Color.White, style = MaterialTheme.typography.headlineMedium)
+                        Text(statsText, color = Color(0xFFDCE9DC))
+                        headline?.let {
+                            TextButton(onClick = { nav.open("cat/" + it.optLong("id")) }) {
+                                Text("认识" + it.text("name") + " →", color = Color.White)
+                            }
                         }
                     }
                 }
@@ -77,7 +112,7 @@ internal fun HomeScreen(vm: CampusViewModel, nav: NavHostController) {
                     Text(sighting.text("cat_name"), style = MaterialTheme.typography.titleMedium)
                     Text(listOf(sighting.text("area"), campusTime(sighting.text("observed_at"))).joinToString(" · "))
                     if (sighting.text("note").isNotEmpty()) Text(sighting.text("note"))
-                    TextButton(onClick = { nav.open("cat/" + sighting.optLong("cat_id")) }) { Text("打开图鉴") }
+                    TextButton(onClick = { nav.open("cat/" + sighting.optLong("cat_id")) }) { Text("打开图鉴 →") }
                 }
             }
         }
@@ -102,15 +137,34 @@ internal fun AtlasScreen(vm: CampusViewModel, nav: NavHostController, initiallyF
         }
         Page {
             Heading("猫咪图鉴")
-            Entry("搜索猫名、别名、花色或地点", query) { query = it }
+            Entry(
+                label = "搜索猫名、别名、花色或地点",
+                value = query,
+                trailing = if (query.isNotEmpty()) ({
+                    IconButton(onClick = { query = "" }) {
+                        Icon(painterResource(R.drawable.campus_icon_close), "清空搜索")
+                    }
+                }) else null,
+            ) { query = it }
             if (vm.user != null) FilterChip(favoriteOnly, { favoriteOnly = !favoriteOnly }, { Text("只看收藏") })
             if (cats.isEmpty()) Text("没有符合条件的档案。")
             cats.forEach { cat ->
-                Card(onClick = { nav.open("cat/" + cat.optLong("id")) }, modifier = Modifier.fillMaxWidth()) {
+                Card(
+                    onClick = { nav.open("cat/" + cat.optLong("id")) },
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     CampusPhoto(vm, cat.text("thumbnail_url"), cat.text("name"))
                     Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(cat.text("name"), style = MaterialTheme.typography.titleLarge)
-                        Text(listOf(cat.text("area"), cat.text("coat")).filter(String::isNotBlank).joinToString(" · "))
+                        Text(
+                            listOf(cat.text("area"), cat.text("coat")).filter(String::isNotBlank).joinToString(" · "),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         if (cat.strings("aliases").isNotEmpty()) Text(cat.strings("aliases").joinToString("、"))
                     }
                 }
@@ -166,8 +220,23 @@ internal fun CatScreen(vm: CampusViewModel, nav: NavHostController, id: Long, no
     }
 }
 
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 @Composable
 internal fun LoginScreen(vm: CampusViewModel, nav: NavHostController) {
+    val context = LocalContext.current
+    DisposableEffect(context) {
+        val window = context.findActivity()?.window
+        val alreadySecure = (window?.attributes?.flags ?: 0) and WindowManager.LayoutParams.FLAG_SECURE != 0
+        if (!alreadySecure) window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose {
+            if (!alreadySecure) window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
     var error by remember { mutableStateOf("") }
     val action = rememberAction { error = it }
     var mode by rememberSaveable { mutableStateOf("login") }
@@ -177,6 +246,8 @@ internal fun LoginScreen(vm: CampusViewModel, nav: NavHostController) {
     var supplied by remember { mutableStateOf("") }
     var recovery by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
+    var agreedPrivacy by rememberSaveable { mutableStateOf(false) }
+    var showPrivacy by rememberSaveable { mutableStateOf(false) }
     var sentTo by rememberSaveable(vm.identity) { mutableStateOf("") }
     var resendAt by rememberSaveable(vm.identity) { mutableStateOf(0L) }
     var resendIn by remember { mutableStateOf(0L) }
@@ -200,7 +271,18 @@ internal fun LoginScreen(vm: CampusViewModel, nav: NavHostController) {
         } else {
             InlineActions {
                 listOf("login" to "登录", "register" to "注册", "recover" to "找回密码").forEach { (key, label) ->
-                    FilterChip(mode == key, { if (!action.busy) { mode = key; error = "" } }, { Text(label) })
+                    FilterChip(
+                        selected = mode == key,
+                        onClick = {
+                            if (!action.busy && mode != key) {
+                                mode = key
+                                password = ""
+                                supplied = ""
+                                error = ""
+                            }
+                        },
+                        label = { Text(label) },
+                    )
                 }
             }
             Entry("邮箱", email) {
@@ -230,12 +312,31 @@ internal fun LoginScreen(vm: CampusViewModel, nav: NavHostController) {
                 }) { Text(if (resendIn > 0) "${resendIn} 秒后重发" else "发送验证码") }
                 if (sentTo == normalizedEmail && sentTo.isNotBlank()) Text("请查收邮箱中的验证码。")
             }
-            if (mode == "recover") Entry("恢复码", supplied, secret = true) { supplied = it }
-            Entry(if (mode == "recover") "新密码" else "密码", password, secret = true) { password = it }
+            if (mode == "recover") {
+                Entry(
+                    label = "恢复码",
+                    value = supplied,
+                    secret = true,
+                    supporting = "请输入注册账号时生成的恢复码；如遗失请联系校园维护员协助重置。",
+                ) { supplied = it }
+            }
+            Entry(
+                label = if (mode == "recover") "新密码" else "密码",
+                value = password,
+                secret = true,
+                supporting = if (mode == "register") "建议使用 8 位以上字母与数字组合" else null,
+            ) { password = it }
+            if (mode == "register") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = agreedPrivacy, enabled = !action.busy, onCheckedChange = { agreedPrivacy = it })
+                    Text("已阅读并同意", style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { showPrivacy = true }) { Text("《隐私与服务说明》") }
+                }
+            }
             if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
             Button(
                 enabled = !action.busy && email.isNotBlank() && password.isNotBlank() &&
-                    (mode != "register" || (nickname.isNotBlank() && code.length == 6)) &&
+                    (mode != "register" || (nickname.isNotBlank() && code.length == 6 && agreedPrivacy)) &&
                     (mode != "recover" || supplied.isNotBlank()),
                 onClick = {
                     action.run {
@@ -253,14 +354,40 @@ internal fun LoginScreen(vm: CampusViewModel, nav: NavHostController) {
             ) { Text(if (action.busy) "请稍候…" else if (mode == "login") "登录" else if (mode == "register") "注册并登录" else "重设并登录") }
         }
     }
+    if (showPrivacy) CampusPrivacyDialog { showPrivacy = false }
 }
 
 @Composable
-internal fun Entry(label: String, value: String, secret: Boolean = false, singleLine: Boolean = true, onChange: (String) -> Unit) {
+internal fun Entry(
+    label: String,
+    value: String,
+    secret: Boolean = false,
+    singleLine: Boolean = true,
+    errorText: String? = null,
+    supporting: String? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    onChange: (String) -> Unit,
+) {
+    var revealed by rememberSaveable { mutableStateOf(false) }
+    val helper = errorText?.takeIf(String::isNotBlank) ?: supporting?.takeIf(String::isNotBlank)
     OutlinedTextField(
-        value = value, onValueChange = onChange, label = { Text(label) }, singleLine = singleLine,
-        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-        modifier = Modifier.fillMaxWidth()
+        value = value,
+        onValueChange = onChange,
+        label = { Text(label) },
+        singleLine = singleLine,
+        isError = !errorText.isNullOrBlank(),
+        supportingText = if (helper != null) ({ Text(helper) }) else null,
+        trailingIcon = when {
+            trailing != null -> trailing
+            secret && value.isNotEmpty() -> ({
+                TextButton(onClick = { revealed = !revealed }) {
+                    Text(if (revealed) "隐藏" else "显示", style = MaterialTheme.typography.labelMedium)
+                }
+            })
+            else -> null
+        },
+        visualTransformation = if (secret && !revealed) PasswordVisualTransformation() else VisualTransformation.None,
+        modifier = Modifier.fillMaxWidth(),
     )
 }
 
@@ -302,17 +429,50 @@ internal fun MeScreen(vm: CampusViewModel, nav: NavHostController, notice: (Stri
     val action = rememberAction(notice)
     var siteDialog by rememberSaveable { mutableStateOf(false) }
     var site by rememberSaveable { mutableStateOf(vm.api.origin.toString()) }
+    var siteError by rememberSaveable { mutableStateOf("") }
+    var showPrivacy by rememberSaveable { mutableStateOf(false) }
     var deleteDialog by rememberSaveable { mutableStateOf(false) }
     var password by remember { mutableStateOf("") }
     val user = vm.user
 
     @Composable
+    fun MenuRow(title: String, subtitle: String? = null, onClick: () -> Unit) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
+                if (!subtitle.isNullOrBlank()) {
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+
+    @Composable
     fun More() {
+        val serverSubtitle = vm.api.origin.host + if (vm.isOfficialSite) "（官方默认）" else "（自定义站点）"
         Panel {
-            TextButton(onClick = { nav.open("drafts") }) { Text("本机草稿") }
-            TextButton(onClick = { nav.open("surveys") }) { Text("定点观察") }
-            TextButton(onClick = { nav.open("updates") }) { Text("检查应用更新") }
-            TextButton(onClick = { site = vm.api.origin.toString(); siteDialog = true }) { Text("校园服务器") }
+            MenuRow("本机草稿", "管理待提交的本地目击草稿") { nav.open("drafts") }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+            MenuRow("定点观察", "记录十分钟内区域同时出现猫数") { nav.open("surveys") }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+            MenuRow("检查应用更新", "当前版本 ${BuildConfig.VERSION_NAME}") { nav.open("updates") }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+            MenuRow("校园服务器", serverSubtitle) {
+                site = vm.api.origin.toString()
+                siteError = ""
+                siteDialog = true
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+            MenuRow("隐私与服务说明", "相机、定位、高德地图与数据权利") { showPrivacy = true }
         }
     }
 
@@ -369,17 +529,76 @@ internal fun MeScreen(vm: CampusViewModel, nav: NavHostController, notice: (Stri
             }
         }
     }
-    if (siteDialog) AlertDialog(
-        onDismissRequest = { siteDialog = false },
-        title = { Text("校园服务器") },
-        text = { Entry("HTTPS 地址", site) { site = it } },
-        confirmButton = {
-            TextButton(onClick = { action.run { vm.switchSite(site); siteDialog = false } }) { Text("保存") }
-        },
-        dismissButton = {
-            TextButton(onClick = { siteDialog = false }) { Text("取消") }
-        }
-    )
+    if (siteDialog) {
+        val defaultSite = vm.defaultOrigin
+        val candidateOrigin = remember(site) { runCatching { originUrl(site) }.getOrNull() }
+        val officialOrigin = remember(defaultSite) { runCatching { originUrl(defaultSite) }.getOrNull() }
+        val isCustomCandidate = candidateOrigin != null && candidateOrigin != officialOrigin
+        val differsFromDefault = site.trim().removeSuffix("/") != defaultSite.removeSuffix("/")
+        AlertDialog(
+            onDismissRequest = { siteDialog = false; siteError = "" },
+            title = { Text("校园服务器") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Entry(
+                        label = "HTTPS 地址",
+                        value = site,
+                        errorText = siteError,
+                        supporting = "官方默认地址：$defaultSite",
+                        trailing = if (site.isNotEmpty()) ({
+                            IconButton(onClick = { site = ""; siteError = "" }) {
+                                Icon(painterResource(R.drawable.campus_icon_close), "清空地址")
+                            }
+                        }) else null,
+                    ) {
+                        site = it
+                        if (siteError.isNotEmpty()) siteError = ""
+                    }
+                    if (differsFromDefault) {
+                        OutlinedButton(onClick = {
+                            site = defaultSite
+                            siteError = ""
+                        }) {
+                            Text("恢复默认服务器")
+                        }
+                    }
+                    if (isCustomCandidate) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                        ) {
+                            Text(
+                                "安全提示：切换至非官方服务器后，账号凭据与上传照片将发送至该站点，且应用内自动更新将停用。请仅使用受信任的校内部署地址。",
+                                modifier = Modifier.padding(12.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val validated = runCatching { originUrl(site) }
+                    validated.fold(
+                        onSuccess = {
+                            siteError = ""
+                            vm.switchSite(it.toString())
+                            siteDialog = false
+                            notice(if (vm.isOfficialSite) "已恢复官方默认服务器。" else "已切换至 ${it.host}。")
+                        },
+                        onFailure = { err ->
+                            siteError = err.message ?: "请输入有效的 HTTPS 站点地址。"
+                        }
+                    )
+                }) { Text(if (isCustomCandidate) "确认切换" else "保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { siteDialog = false; siteError = "" }) { Text("取消") }
+            }
+        )
+    }
+    if (showPrivacy) CampusPrivacyDialog { showPrivacy = false }
     if (deleteDialog) AlertDialog(
         onDismissRequest = { if (!action.busy) { deleteDialog = false; password = "" } },
         title = { Text("注销当前账号？") },

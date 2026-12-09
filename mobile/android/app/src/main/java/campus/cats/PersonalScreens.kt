@@ -28,6 +28,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -35,10 +37,13 @@ import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -123,9 +128,24 @@ internal fun AssistantScreen(vm: CampusViewModel, nav: NavHostController, notice
             item { Text("问问哪儿有猫，或选一张猫咪照片联合查图。") }
             if (signedIn) item { TextButton(onClick = { nav.open("agent") }) { Text("助手设置") } }
             items(history) { turn ->
-                Panel {
-                    Text(if (turn.text("role") == "user") "你" else "猫猫助手", fontWeight = FontWeight.SemiBold)
-                    Text(turn.text("content"))
+                val isUser = turn.text("role") == "user"
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+                ) {
+                    Card(
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                            contentColor = if (isUser) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                        ),
+                        modifier = Modifier.fillMaxWidth(if (isUser) 0.85f else 0.94f),
+                    ) {
+                        Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(if (isUser) "你" else "猫猫助手", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
+                            Text(turn.text("content"))
+                        }
+                    }
                 }
             }
             items(cards) { card ->
@@ -336,8 +356,8 @@ internal fun ReceiptScreen(vm: CampusViewModel, nav: NavHostController, id: Long
     }
     DataPage(vm, "/me/frames/$id") { frame ->
         Page {
-            Heading("目击回执", campusTime(frame.text("observed_at")))
-            CampusPhoto(vm, "/media/frame/$id.jpg", "目击原图", Modifier.height(220.dp))
+            Text(campusTime(frame.text("observed_at")), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            CampusPhoto(vm, "/media/frame/$id.jpg", "目击原图", Modifier.height(220.dp).clip(RoundedCornerShape(18.dp)))
             ObservationPlace(vm, frame)
             frame.items("sightings").forEach { sighting ->
                 Panel {

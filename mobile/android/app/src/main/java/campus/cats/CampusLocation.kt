@@ -11,15 +11,24 @@ import android.location.LocationManager
 import android.os.Looper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.amap.api.location.AMapLocationClient
 import com.amap.api.location.AMapLocationClientOption
@@ -57,6 +66,7 @@ internal fun CapturePermissionIntro() {
     val context = LocalContext.current
     val settings = remember(context) { context.getSharedPreferences("capture_permissions", Context.MODE_PRIVATE) }
     var open by remember(settings) { mutableStateOf(!settings.getBoolean("explained", false)) }
+    var showPrivacy by rememberSaveable { mutableStateOf(false) }
     fun dismiss() {
         open = false
         settings.edit().putBoolean("explained", true).apply()
@@ -69,7 +79,12 @@ internal fun CapturePermissionIntro() {
     if (open) AlertDialog(
         onDismissRequest = ::dismiss,
         title = { Text("开启相机和定位") },
-        text = { Text("相机用于记录猫咪，精确位置用于判断目击地点。\n\n$MAP_PRIVACY_TEXT") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("相机用于记录猫咪，精确位置用于判断目击地点。\n\n$MAP_PRIVACY_TEXT")
+                TextButton(onClick = { showPrivacy = true }) { Text("查看《隐私与服务说明》") }
+            }
+        },
         confirmButton = {
             TextButton(onClick = {
                 dismiss()
@@ -79,6 +94,43 @@ internal fun CapturePermissionIntro() {
             }) { Text("同意并开启") }
         },
         dismissButton = { TextButton(onClick = ::dismiss) { Text("稍后") } }
+    )
+    if (showPrivacy) CampusPrivacyDialog { showPrivacy = false }
+}
+
+@Composable
+internal fun CampusPrivacyDialog(onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("隐私与服务说明") },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    "「琴园有猫」用于记录与辨认沈阳理工大学校园猫档案。我们遵循最小必要原则处理以下信息：",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    "1. 相机与相册：仅在你主动点击拍照、从相册选图或更换头像时读取图片。未提交的草稿照片仅保存在本机应用私有目录。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    "2. 位置与高德地图 SDK（com.amap.api）：仅在你同意启用地图或拍照定位后初始化高德 SDK，用于展示校园底图、转换 WGS84/GCJ-02 坐标及匹配候选楼栋，不在后台持续追踪位置。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    "3. 云端联合识图：默认关闭。仅在你单次主动勾选「同意将本次照片用于云端联合识别」或向猫猫助手发送图片时上传分析；未勾选时仅将猫咪裁图提交校内社区辨认。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    "4. 账号安全与权利：登录会话经 Android Keystore 硬件密钥加密保存在本机，禁止系统备份导出；通信全程采用 HTTPS 加密。你可随时在系统设置撤回相机/定位权限，或在「我的 → 注销账号」永久删除账号数据。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("我知道了") } },
     )
 }
 

@@ -23,9 +23,16 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         versionCode = releaseCode.get().toInt()
         versionName = releaseName.get()
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
         buildConfigField("String", "CAMPUS_ORIGIN", "\"${campusOrigin.get()}\"")
         buildConfigField("boolean", "HAS_AMAP_KEY", amapKey.get().isNotBlank().toString())
         manifestPlaceholders["amapKey"] = amapKey.get()
+    }
+
+    androidResources {
+        localeFilters += listOf("zh", "zh-rCN", "en")
     }
 
     signingConfigs {
@@ -45,7 +52,25 @@ android {
             versionNameSuffix = "-debug"
         }
         release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             signingConfig = signingConfigs.findByName("campusRelease")
+        }
+    }
+
+    packaging {
+        resources {
+            excludes += setOf(
+                "META-INF/*.version",
+                "META-INF/androidx/**",
+                "META-INF/**/LICENSE.txt",
+                "META-INF/version-control-info.textproto",
+                "DebugProbesKt.bin",
+            )
         }
     }
 

@@ -84,9 +84,22 @@ internal class CampusApi(context: Context, val origin: HttpUrl) {
         val request = Request.Builder().url(resolve(path)).cacheControl(CacheControl.FORCE_NETWORK).build()
         try {
             transport.newCall(request).execute().use { response ->
-                if (response.isSuccessful) response.body?.byteStream()?.use {
-                    BitmapFactory.decodeStream(it)
-                } else null
+                val body = response.body ?: return@use null
+                if (!response.isSuccessful || body.contentLength() > 6_000_000) return@use null
+                val bytes = body.bytes().takeIf { it.isNotEmpty() && it.size <= 6_000_000 } ?: return@use null
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@use null
+                var sample = 1
+                val maxEdge = maxOf(bounds.outWidth, bounds.outHeight)
+                while (maxEdge / sample > 1280) sample *= 2
+                val decodeOptions = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    if (path.endsWith(".jpg", ignoreCase = true)) {
+                        inPreferredConfig = Bitmap.Config.RGB_565
+                    }
+                }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)
             }
         } catch (_: IOException) {
             null

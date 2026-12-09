@@ -2,6 +2,7 @@ package campus.cats
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Paint
@@ -25,11 +26,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,8 +42,10 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -116,6 +122,9 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
     var initialized by rememberSaveable(draftId, site) { mutableStateOf(false) }
     var filename by rememberSaveable(draftId, site) { mutableStateOf("") }
     var area by rememberSaveable(draftId, site) { mutableStateOf("") }
+    var manualArea by rememberSaveable(draftId, site) { mutableStateOf(false) }
+    var areaError by rememberSaveable(draftId, site) { mutableStateOf("") }
+    var timeError by rememberSaveable(draftId, site) { mutableStateOf("") }
     var note by rememberSaveable(draftId, site) { mutableStateOf("") }
     var time by rememberSaveable(draftId, site) { mutableStateOf(dateEntry(Instant.now().toString())) }
     var originalTime by rememberSaveable(draftId, site) { mutableStateOf("") }
@@ -134,6 +143,8 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
     var result by remember(vm.api, vm.identity, filename) { mutableStateOf<JSONObject?>(null) }
     var lookupError by remember(vm.api, vm.identity, filename) { mutableStateOf<String?>(null) }
     val cameraView = remember { BringIntoViewRequester() }
+    val areaFieldView = remember { BringIntoViewRequester() }
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     LaunchedEffect(camera) {
         if (camera) cameraView.bringIntoView()
@@ -143,6 +154,7 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
         if (draft != null && !initialized) {
             filename = vm.drafts.readPhoto(draft).path
             area = draft.area
+            manualArea = draft.area.isNotBlank()
             note = draft.note
             time = runCatching { dateEntry(draft.observed) }.getOrDefault(time)
             originalTime = draft.observed
@@ -176,7 +188,7 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
         }
     }
 
-    suspend fun describePoint(fix: PhotoLocation) {
+    suspend fun describePoint(fix: PhotoLocation, overwriteManualArea: Boolean = false) {
         val result = try {
             vm.api.json("/map/resolve-location", fix.json())
         } catch (cancelled: CancellationException) {
@@ -186,8 +198,18 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
             return
         }
         val label = result.text("area")
-        placeCandidates = result.strings("candidates")
-        if (label.isNotBlank()) area = label
+        val resolvedCandidates = result.strings("candidates")
+        if (label.isNotBlank()) {
+            if (overwriteManualArea || !manualArea || area.isBlank()) {
+                area = label
+                areaError = ""
+                placeCandidates = resolvedCandidates
+            } else {
+                placeCandidates = (listOf(label) + resolvedCandidates).distinct()
+            }
+        } else {
+            placeCandidates = resolvedCandidates
+        }
         placeMessage = when (result.text("confidence")) {
             "side", "building" -> "请核对地点和地图位置。"
             "confirm" -> "教学区分界为估计，请确认楼区。"
@@ -208,6 +230,9 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
                 camera = false
                 editingBoxes = false
                 area = ""
+                manualArea = false
+                areaError = ""
+                timeError = ""
                 locationValue = fix?.json()?.toString()
                 placeCandidates = emptyList()
                 originalTime = shutter?.toString().orEmpty()
@@ -219,7 +244,7 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
                     else -> "请填写原拍摄时间，并选择或填写拍摄地点。"
                 }
                 change()
-                if (fix != null) describePoint(fix)
+                if (fix != null) describePoint(fix, overwriteManualArea = true)
             } finally {
                 original?.delete()
             }
@@ -234,10 +259,9 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
     fun applyPoint(fix: PhotoLocation) {
         action.run {
             locationValue = fix.json().toString()
-            area = ""
             placeCandidates = emptyList()
             change()
-            describePoint(fix)
+            describePoint(fix, overwriteManualArea = !manualArea || area.isBlank())
         }
     }
 
@@ -245,10 +269,9 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
         action.run {
             val fix = freshFix(context) ?: throw IllegalArgumentException("暂时无法取得精确定位，请在地图选点或填写地点。")
             locationValue = fix.json().toString()
-            area = ""
             placeCandidates = emptyList()
             change()
-            describePoint(fix)
+            describePoint(fix, overwriteManualArea = false)
         }
     }
     val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -272,12 +295,26 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
         return parsed.toString()
     }
 
-    fun record(): DraftRecord {
-        require(area.trim().length in 1..60) { "请填写校园区域，最多 60 个字符。" }
+    suspend fun validatedRecord(): DraftRecord {
+        val trimmedArea = area.trim()
+        if (trimmedArea.length !in 1..60) {
+            val msg = "请先选择或填写校园区域（最多 60 个字符）。"
+            areaError = msg
+            runCatching { areaFieldView.bringIntoView() }
+            throw IllegalArgumentException(msg)
+        }
+        areaError = ""
+        val observedIso = try {
+            observed()
+        } catch (err: IllegalArgumentException) {
+            timeError = err.message ?: "请输入已发生的目击时间，格式为 年-月-日 时:分。"
+            throw err
+        }
+        timeError = ""
         require(note.trim().length <= 500) { "备注最多 500 个字符。" }
         return DraftRecord(
             draft?.id ?: requestId, site, owner, draft?.legacyKey,
-            draft?.filename.orEmpty(), area.trim(), note.trim(), observed(), encodedBoxes,
+            draft?.filename.orEmpty(), trimmedArea, note.trim(), observedIso, encodedBoxes,
             null, null, null, requestId, consent, locationValue
         )
     }
@@ -330,57 +367,71 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
     Page {
         Heading(if (draftId == null) "记录一次目击" else "继续编辑草稿",
             "拍清脸部或侧身花纹，同一张照片里的小猫可以分别框选。")
-        InlineActions {
-            Button(enabled = !action.busy, onClick = {
-                if (camera) camera = false else openCamera()
-            }) { Text(if (camera) "关闭相机" else "打开相机") }
-            OutlinedButton(enabled = !action.busy, onClick = {
-                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            }) { Text("从相册选择") }
+        CaptureMediaSection(
+            busy = action.busy,
+            cameraOpen = camera,
+            isLandscape = isLandscape,
+            cameraView = cameraView,
+            photoPreview = photoPreview,
+            boxes = boxes,
+            onToggleCamera = { if (camera) camera = false else openCamera() },
+            onPickGallery = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            onEditBoxes = { editingBoxes = true },
+            notice = notice,
+            bestFix = { shutter -> samples.filter { it.usableAt(shutter) }.minByOrNull { it.accuracy ?: Double.MAX_VALUE } },
+            onCaptured = { path, shutter, fix -> replacePhoto(Uri.fromFile(path), path, shutter, fix) },
+        )
+        val areaMatch = remember(placeCandidates, areas, area) {
+            (placeCandidates + areas.filter { area.isBlank() || it.contains(area) })
+                .distinct()
+                .filter { it != area }
+                .take(6)
         }
-        if (camera) Column(Modifier.bringIntoViewRequester(cameraView)) {
-            LiveCamera(action.busy, notice, bestFix = { shutter ->
-                samples.filter { it.usableAt(shutter) }.minByOrNull { it.accuracy ?: Double.MAX_VALUE }
-            }) { path, shutter, fix -> replacePhoto(Uri.fromFile(path), path, shutter, fix) }
-        }
-        photoPreview?.let { bitmap ->
-            PhotoMarkup(bitmap, boxes, Modifier.fillMaxWidth())
-            OutlinedButton(enabled = !action.busy, onClick = { editingBoxes = true }) {
-                BoxActionLabel("框选猫咪")
-            }
-        }
-        Entry("校园区域", area) { if (!action.busy) { area = it; change() } }
-        val areaMatch = (placeCandidates + areas.filter { area.isBlank() || it.contains(area) }).distinct().filter { it != area }.take(5)
-        areaMatch.forEach { name ->
-            TextButton(enabled = !action.busy, onClick = { area = name; change() }) { Text(name) }
-        }
-        Entry("目击时间（北京时间）", time) { if (!action.busy) { time = it; change() } }
-        Entry("备注（可选）", note, singleLine = false) { if (!action.busy) { note = it; change() } }
-        if (photo != null) {
-            point?.let { Text(it.summary()) }
-            if (placeMessage.isNotBlank()) Text(placeMessage)
-            InlineActions {
-                OutlinedButton(enabled = !action.busy, onClick = {
-                    if (context.permitted(Manifest.permission.ACCESS_FINE_LOCATION)) locate()
-                    else locationPermission.launch(locationPermissions)
-                }) { Text("仍在原地，重新定位") }
-                if (BuildConfig.HAS_AMAP_KEY) TextButton(enabled = !action.busy, onClick = { picking = true }) {
-                    Text("地图选点")
-                }
-                if (point != null) TextButton(enabled = !action.busy, onClick = {
-                    locationValue = null
-                    placeCandidates = emptyList()
-                    placeMessage = "将使用填写的地点文字。"
-                    change()
-                }) { Text("移除坐标") }
-            }
-        }
-        Panel {
-            InlineActions {
-                Checkbox(checked = consent, enabled = !action.busy, onCheckedChange = { consent = it; change() })
-                Text("同意将本次照片用于云端联合识别")
-            }
-            if (!consent) Text("关闭后，提交的猫咪裁图进入社区辨认。")
+        CaptureLocationFormSection(
+            busy = action.busy,
+            hasPhoto = photo != null,
+            area = area,
+            areaError = areaError,
+            areaSuggestions = areaMatch,
+            areaFieldView = areaFieldView,
+            time = time,
+            timeError = timeError,
+            note = note,
+            point = point,
+            placeMessage = placeMessage,
+            onAreaChange = {
+                area = it
+                manualArea = it.isNotBlank()
+                if (areaError.isNotEmpty()) areaError = ""
+                change()
+            },
+            onAreaSelect = { selected ->
+                area = selected
+                manualArea = true
+                areaError = ""
+                change()
+            },
+            onTimeChange = {
+                time = it
+                if (timeError.isNotEmpty()) timeError = ""
+                change()
+            },
+            onNoteChange = { note = it; change() },
+            onRelocate = {
+                if (context.permitted(Manifest.permission.ACCESS_FINE_LOCATION)) locate()
+                else locationPermission.launch(locationPermissions)
+            },
+            onPickOnMap = { picking = true },
+            onRemovePoint = {
+                locationValue = null
+                placeCandidates = emptyList()
+                placeMessage = "将使用填写的地点文字。"
+                change()
+            },
+        )
+        CaptureConsentPanel(consent = consent, busy = action.busy) {
+            consent = it
+            change()
         }
         if (action.busy) CircularProgressIndicator(modifier = Modifier.size(26.dp))
         InlineActions {
@@ -389,32 +440,26 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
             }
             OutlinedButton(enabled = photo != null && !action.busy, onClick = {
                 action.run {
-                    vm.drafts.save(record(), requireNotNull(photo))
+                    val validated = validatedRecord()
+                    vm.drafts.save(validated, requireNotNull(photo))
                     notice("草稿已保存在本机。")
                     if (draftId != null) nav.popBackStack()
                     else nav.open("drafts")
                 }
             }) { Text("保存草稿") }
         }
-        lookupError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        result?.let { data ->
-            val results = data.items("results")
-            if (results.isEmpty()) Panel { Text("请重拍并尽量拍清猫咪的脸部或侧身。") }
-            results.forEachIndexed { index, item ->
-                LookupCard(photoPreview, item, index + 1) { catId -> nav.open("cat/$catId") }
-            }
-        }
-        if (result != null || lookupError != null) {
-            InlineActions {
-                OutlinedButton(enabled = !action.busy, onClick = ::openCamera) { Text("重拍") }
-                OutlinedButton(enabled = !action.busy && photoPreview != null, onClick = { editingBoxes = true }) {
-                    BoxActionLabel("重新框选")
-                }
-            }
-        }
+        CaptureLookupSection(
+            lookupError = lookupError,
+            result = result,
+            photoPreview = photoPreview,
+            busy = action.busy,
+            onOpenCat = { catId -> nav.open("cat/$catId") },
+            onRetake = ::openCamera,
+            onRebox = { editingBoxes = true },
+        )
         if (vm.user == null) Button(onClick = { nav.open("login") }) { Text("登录后提交目击") }
         else Button(enabled = photo != null && !action.busy, onClick = {
-            action.run { record(); confirm = true }
+            action.run { validatedRecord(); confirm = true }
         }) { Text("核对并提交") }
     }
     if (picking) LocationPicker(point, dismiss = { picking = false }) { fix ->
@@ -430,17 +475,16 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
             }
         }
     }
-    if (confirm && photo != null && vm.user != null) AlertDialog(
-        onDismissRequest = { if (!action.busy) confirm = false },
-        title = { Text("提交这次目击？") },
-        text = {
-            val route = if (consent) "服务器将联合识别，无法自动判断时发起 24 小时投票。" else "猫咪裁图将进入社区辨认 24 小时。"
-            Text(area.trim() + " · " + time + "\n" + route)
-        },
-        confirmButton = {
-            TextButton(enabled = !action.busy, onClick = {
+    if (confirm && photo != null && vm.user != null) {
+        CaptureSubmitConfirmDialog(
+            area = area.trim(),
+            time = time,
+            consent = consent,
+            busy = action.busy,
+            onDismiss = { if (!action.busy) confirm = false },
+            onConfirm = {
                 action.run {
-                    val payload = record()
+                    val payload = validatedRecord()
                     val submission = jsonOf(
                         "photo" to photoData(photo),
                         "boxes" to boxes.ifEmpty { listOf(PhotoBox.Full) }.toJson(),
@@ -453,6 +497,7 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
                     draft?.let { vm.drafts.remove(it) }
                     if (photo.parentFile == context.cacheDir) photo.delete()
                     filename = ""
+                    manualArea = false
                     locationValue = null
                     placeMessage = ""
                     placeCandidates = emptyList()
@@ -465,11 +510,183 @@ internal fun CaptureScreen(vm: CampusViewModel, nav: NavHostController, draftId:
                     val frame = response.items("sightings").firstOrNull()?.optLong("frame_id") ?: 0L
                     if (frame > 0) nav.open("receipt/$frame")
                 }
-            }) { Text(if (action.busy) "提交中…" else "确认提交") }
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun CaptureMediaSection(
+    busy: Boolean,
+    cameraOpen: Boolean,
+    isLandscape: Boolean,
+    cameraView: BringIntoViewRequester,
+    photoPreview: Bitmap?,
+    boxes: List<PhotoBox>,
+    onToggleCamera: () -> Unit,
+    onPickGallery: () -> Unit,
+    onEditBoxes: () -> Unit,
+    notice: (String) -> Unit,
+    bestFix: (Instant) -> PhotoLocation?,
+    onCaptured: (File, Instant, PhotoLocation?) -> Unit,
+) {
+    InlineActions {
+        Button(enabled = !busy, onClick = onToggleCamera) {
+            Text(if (cameraOpen) "关闭相机" else "打开相机")
+        }
+        OutlinedButton(enabled = !busy, onClick = onPickGallery) {
+            Text("从相册选择")
+        }
+    }
+    if (cameraOpen) Column(Modifier.bringIntoViewRequester(cameraView), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LiveCamera(busy, isLandscape, notice, bestFix = bestFix, delivered = onCaptured)
+    }
+    photoPreview?.let { bitmap ->
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            PhotoMarkup(
+                bitmap = bitmap,
+                boxes = boxes,
+                modifier = if (isLandscape) Modifier.heightIn(max = 210.dp) else Modifier.fillMaxWidth().heightIn(max = 400.dp),
+            )
+        }
+        OutlinedButton(enabled = !busy, onClick = onEditBoxes) {
+            BoxActionLabel(if (boxes.isEmpty()) "框选猫咪" else "框选猫咪（已选 ${boxes.size} 只）")
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@Composable
+private fun CaptureLocationFormSection(
+    busy: Boolean,
+    hasPhoto: Boolean,
+    area: String,
+    areaError: String,
+    areaSuggestions: List<String>,
+    areaFieldView: BringIntoViewRequester,
+    time: String,
+    timeError: String,
+    note: String,
+    point: PhotoLocation?,
+    placeMessage: String,
+    onAreaChange: (String) -> Unit,
+    onAreaSelect: (String) -> Unit,
+    onTimeChange: (String) -> Unit,
+    onNoteChange: (String) -> Unit,
+    onRelocate: () -> Unit,
+    onPickOnMap: () -> Unit,
+    onRemovePoint: () -> Unit,
+) {
+    Box(Modifier.fillMaxWidth().bringIntoViewRequester(areaFieldView)) {
+        Entry(
+            label = "校园区域",
+            value = area,
+            errorText = areaError,
+            supporting = if (hasPhoto && area.isBlank() && areaError.isBlank()) "保存草稿或提交前需选择或填写校园区域" else null,
+        ) { if (!busy) onAreaChange(it) }
+    }
+    if (areaSuggestions.isNotEmpty()) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            areaSuggestions.forEach { name ->
+                AssistChip(
+                    enabled = !busy,
+                    onClick = { onAreaSelect(name) },
+                    label = { Text(name) },
+                )
+            }
+        }
+    }
+    Entry(
+        label = "目击时间（北京时间）",
+        value = time,
+        errorText = timeError,
+    ) { if (!busy) onTimeChange(it) }
+    Entry("备注（可选）", note, singleLine = false) { if (!busy) onNoteChange(it) }
+    if (hasPhoto) {
+        point?.let { Text(it.summary(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (placeMessage.isNotBlank()) Text(placeMessage, style = MaterialTheme.typography.bodyMedium)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            OutlinedButton(enabled = !busy, onClick = onRelocate) { Text("仍在原地，重新定位") }
+            if (BuildConfig.HAS_AMAP_KEY) TextButton(enabled = !busy, onClick = onPickOnMap) {
+                Text("地图选点")
+            }
+            if (point != null) TextButton(enabled = !busy, onClick = onRemovePoint) { Text("移除坐标") }
+        }
+    }
+}
+
+@Composable
+private fun CaptureConsentPanel(consent: Boolean, busy: Boolean, onChange: (Boolean) -> Unit) {
+    Panel {
+        InlineActions {
+            Checkbox(checked = consent, enabled = !busy, onCheckedChange = onChange)
+            Text("同意将本次照片用于云端联合识别")
+        }
+        if (!consent) Text("关闭后，提交的猫咪裁图进入社区辨认。")
+    }
+}
+
+@Composable
+private fun CaptureLookupSection(
+    lookupError: String?,
+    result: JSONObject?,
+    photoPreview: Bitmap?,
+    busy: Boolean,
+    onOpenCat: (Long) -> Unit,
+    onRetake: () -> Unit,
+    onRebox: () -> Unit,
+) {
+    lookupError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    result?.let { data ->
+        val results = data.items("results")
+        if (results.isEmpty()) Panel { Text("请重拍并尽量拍清猫咪的脸部或侧身。") }
+        results.forEachIndexed { index, item ->
+            LookupCard(photoPreview, item, index + 1, onOpenCat)
+        }
+    }
+    if (result != null || lookupError != null) {
+        InlineActions {
+            OutlinedButton(enabled = !busy, onClick = onRetake) { Text("重拍") }
+            OutlinedButton(enabled = !busy && photoPreview != null, onClick = onRebox) {
+                BoxActionLabel("重新框选")
+            }
+        }
+    }
+}
+
+@Composable
+private fun CaptureSubmitConfirmDialog(
+    area: String,
+    time: String,
+    consent: Boolean,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("提交这次目击？") },
+        text = {
+            val route = if (consent) "服务器将联合识别，无法自动判断时发起 24 小时投票。" else "猫咪裁图将进入社区辨认 24 小时。"
+            Text("$area · $time\n$route")
+        },
+        confirmButton = {
+            TextButton(enabled = !busy, onClick = onConfirm) {
+                Text(if (busy) "提交中…" else "确认提交")
+            }
         },
         dismissButton = {
-            TextButton(enabled = !action.busy, onClick = { confirm = false }) { Text("继续编辑") }
-        }
+            TextButton(enabled = !busy, onClick = onDismiss) { Text("继续编辑") }
+        },
     )
 }
 
@@ -693,7 +910,7 @@ private fun makeBox(start: Offset?, end: Offset?): PhotoBox? = if (start == null
 
 @Composable
 private fun LiveCamera(
-    blocked: Boolean, notice: (String) -> Unit, bestFix: (Instant) -> PhotoLocation?,
+    blocked: Boolean, isLandscape: Boolean, notice: (String) -> Unit, bestFix: (Instant) -> PhotoLocation?,
     delivered: (File, Instant, PhotoLocation?) -> Unit,
 ) {
     val context = LocalContext.current
@@ -723,11 +940,17 @@ private fun LiveCamera(
         }, executor)
         onDispose {
             disposed = true
+            val currentProvider = provider
             val useCases = listOfNotNull(preview, capture).toTypedArray()
-            if (useCases.isNotEmpty()) provider?.unbind(*useCases)
+            if (currentProvider != null && useCases.isNotEmpty()) {
+                previewView.post { runCatching { currentProvider.unbind(*useCases) } }
+            }
         }
     }
-    AndroidView(factory = { previewView }, modifier = Modifier.fillMaxWidth().height(256.dp).clip(RoundedCornerShape(18.dp)))
+    AndroidView(
+        factory = { previewView },
+        modifier = Modifier.fillMaxWidth().height(if (isLandscape) 184.dp else 256.dp).clip(RoundedCornerShape(18.dp)),
+    )
     Button(enabled = capture != null && !taking && !blocked, onClick = {
         val camera = capture ?: return@Button
         taking = true
@@ -758,7 +981,7 @@ internal fun DraftsScreen(vm: CampusViewModel, nav: NavHostController, notice: (
     val action = rememberAction(notice)
     var deleting by remember { mutableStateOf<DraftRecord?>(null) }
     Page {
-        Heading("本机草稿", "登录后可从草稿继续提交。")
+        Text("登录后可从草稿继续提交。", color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (list.isEmpty()) Text("还没有本机草稿。")
         list.forEach { draft ->
             Panel {

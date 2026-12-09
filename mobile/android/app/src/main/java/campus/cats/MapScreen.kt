@@ -6,12 +6,14 @@ import android.graphics.Color
 import android.os.Bundle
 import android.util.Log
 import android.view.MotionEvent
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,6 +21,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -76,10 +81,16 @@ private fun createCampusMap(context: Context): Pair<TextureMapView, AMap>? {
 }
 
 @Composable
-internal fun MapScreen() {
-    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+internal fun MapScreen(vm: CampusViewModel) {
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         AmapAccess {
-            InteractiveCampusMap(Modifier.weight(1f), showCurrent = true)
+            val places by produceState(emptyList<JSONObject>(), vm.api) {
+                value = runCatching { vm.api.json("/map/places").items("places") }.getOrDefault(emptyList())
+            }
+            InteractiveCampusMap(Modifier.weight(1f), places = places, showCurrent = true)
         }
     }
 }
@@ -109,7 +120,12 @@ internal fun SightingScreen(vm: CampusViewModel, nav: NavHostController, catId: 
             if (sighting == null) Text("这条目击已撤回或暂不可用。")
             else {
                 Heading(data.optJSONObject("cat")?.text("name").orEmpty(), campusTime(sighting.text("observed_at")))
-                CampusPhoto(vm, sighting.text("photo_url"), "目击照片", Modifier.height(220.dp))
+                CampusPhoto(
+                    vm,
+                    sighting.text("photo_url"),
+                    "目击照片",
+                    Modifier.height(220.dp).clip(RoundedCornerShape(18.dp)),
+                )
                 ObservationPlace(vm, sighting)
                 if (sighting.text("note").isNotBlank()) Text(sighting.text("note"))
                 TextButton(onClick = { nav.popBackStack() }) { Text("回到猫咪档案") }
@@ -195,16 +211,22 @@ private fun InteractiveCampusMap(
             if (point != null && pick == null) map.addMarker(MarkerOptions().position(cameraPoint).title("目击位置"))
         }
     }
-    LaunchedEffect(view, places, point) {
-        if (point == null || pick != null) return@LaunchedEffect
+    LaunchedEffect(view, places, point, showCurrent) {
+        if ((point == null && !showCurrent) || pick != null) return@LaunchedEffect
         updateMap {
             places.forEach { place ->
                 val label = PhotoLocation.read(place)?.copy(crs = "GCJ02") ?: return@forEach
-                if (kotlin.math.abs(label.latitude - cameraPoint.latitude) < .002 &&
-                    kotlin.math.abs(label.longitude - cameraPoint.longitude) < .0025) {
+                val inNeighborhood = showCurrent || (
+                    kotlin.math.abs(label.latitude - cameraPoint.latitude) < .002 &&
+                        kotlin.math.abs(label.longitude - cameraPoint.longitude) < .0025
+                    )
+                if (inNeighborhood) {
                     val name = place.text("name") + if (place.optBoolean("estimated")) "（参考）" else ""
-                    map.addText(TextOptions().position(label.mapPoint(context)).text(name)
-                        .fontSize(23).fontColor(Color.rgb(26, 57, 43)).backgroundColor(Color.argb(225, 255, 255, 255)))
+                    map.addText(
+                        TextOptions().position(label.mapPoint(context)).text(name)
+                            .fontSize(23).fontColor(Color.rgb(26, 57, 43))
+                            .backgroundColor(Color.argb(225, 255, 255, 255))
+                    )
                 }
             }
         }
@@ -217,21 +239,32 @@ private fun InteractiveCampusMap(
         if (permitted) locating = true else message = "开启精确位置权限后可定位。"
     }
     DisposableEffect(view, owner) {
+        var isResumed = false
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     permitted = context.permitted(Manifest.permission.ACCESS_FINE_LOCATION)
+                    isResumed = true
                     updateMap(view::onResume)
                 }
-                Lifecycle.Event.ON_PAUSE -> updateMap(view::onPause)
+                Lifecycle.Event.ON_PAUSE -> {
+                    if (isResumed) {
+                        isResumed = false
+                        updateMap(view::onPause)
+                    }
+                }
                 else -> Unit
             }
         }
         owner.lifecycle.addObserver(observer)
         onDispose {
             owner.lifecycle.removeObserver(observer)
-            if (showCurrent) amapCall { map.isMyLocationEnabled = false }
-            if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) amapCall(view::onPause)
+            amapCall {
+                map.isMyLocationEnabled = false
+                map.clear()
+            }
+            if (isResumed) amapCall(view::onPause)
+            (view.parent as? ViewGroup)?.removeView(view)
             amapCall(view::onDestroy)
         }
     }
@@ -255,41 +288,78 @@ private fun InteractiveCampusMap(
         }
     }
     Box(modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))) {
-        AndroidView(factory = {
-            object : FrameLayout(it) {
-                override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-                    when (event.actionMasked) {
-                        MotionEvent.ACTION_DOWN -> parent?.requestDisallowInterceptTouchEvent(true)
-                        MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> parent?.requestDisallowInterceptTouchEvent(false)
+        AndroidView(
+            factory = {
+                object : FrameLayout(it) {
+                    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_DOWN -> parent?.requestDisallowInterceptTouchEvent(true)
+                            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> parent?.requestDisallowInterceptTouchEvent(false)
+                        }
+                        return super.dispatchTouchEvent(event)
                     }
-                    return super.dispatchTouchEvent(event)
+                }.apply {
+                    (view.parent as? ViewGroup)?.removeView(view)
+                    addView(view, FrameLayout.LayoutParams(-1, -1))
                 }
-            }.apply { addView(view, FrameLayout.LayoutParams(-1, -1)) }
-        }, modifier = Modifier.fillMaxSize())
+            },
+            modifier = Modifier.fillMaxSize(),
+            onRelease = { container -> container.removeAllViews() },
+        )
         if (pick != null) Text("＋", Modifier.align(Alignment.Center), fontSize = 27.sp)
         if (point != null || showCurrent || pick != null) {
-            Button(modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 30.dp), onClick = {
-                when {
-                    pick != null -> {
-                        val center = amapCall { map.cameraPosition.target }
-                        if (center == null) mapFailed = true
-                        else pick(PhotoLocation(center.latitude, center.longitude, "GCJ02", "manual"))
+            // Keep 60dp bottom clearance so AMap logo + scale bar at bottom-left stay completely unobstructed.
+            Row(
+                modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 60.dp, end = 72.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(onClick = {
+                    when {
+                        pick != null -> {
+                            val center = amapCall { map.cameraPosition.target }
+                            if (center == null) mapFailed = true
+                            else pick(PhotoLocation(center.latitude, center.longitude, "GCJ02", "manual"))
+                        }
+                        showCurrent -> {
+                            message = ""
+                            if (permitted) locating = true else permissions.launch(locationPermissions)
+                        }
+                        else -> updateMap { map.animateCamera(CameraUpdateFactory.newLatLngZoom(cameraPoint, zoom)) }
                     }
-                    showCurrent -> {
-                        message = ""
-                        if (permitted) locating = true else permissions.launch(locationPermissions)
-                    }
-                    else -> updateMap { map.animateCamera(CameraUpdateFactory.newLatLngZoom(cameraPoint, zoom)) }
+                }) {
+                    Text(
+                        when {
+                            pick != null -> "采用中心位置"
+                            locating -> "定位中…"
+                            showCurrent -> "我的位置"
+                            else -> "回到目击点"
+                        }
+                    )
                 }
-            }) {
-                Text(when {
-                    pick != null -> "采用中心位置"
-                    locating -> "定位中…"
-                    showCurrent -> "我的位置"
-                    else -> "回到目击点"
-                })
+                if (showCurrent) {
+                    FilledTonalButton(onClick = {
+                        message = ""
+                        updateMap { map.animateCamera(CameraUpdateFactory.newLatLngZoom(campusCenter, 16f)) }
+                    }) {
+                        Text("回到琴园")
+                    }
+                }
             }
         }
-        if (message.isNotBlank()) Text(message, Modifier.align(Alignment.TopCenter).padding(10.dp))
+        if (message.isNotBlank()) {
+            Surface(
+                modifier = Modifier.align(Alignment.TopCenter).padding(12.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.94f),
+                shadowElevation = 3.dp,
+            ) {
+                Text(
+                    message,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
     }
 }

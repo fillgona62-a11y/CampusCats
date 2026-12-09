@@ -29,11 +29,20 @@ private val digestPattern = Regex("[0-9a-f]{64}")
 internal fun UpdatesScreen(vm: CampusViewModel, notice: (String) -> Unit) {
     val context = LocalContext.current
     val action = rememberAction(notice)
+    if (!vm.isOfficialSite) {
+        Page {
+            Text("当前版本 ${BuildConfig.VERSION_NAME}", color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant)
+            Panel {
+                Text("当前连接的是自定义校园服务器（${vm.api.origin.host}）。为保障安装包来源安全，应用内更新仅在连接官方服务器时可用。")
+            }
+        }
+        return
+    }
     DataPage(vm, "/app/version") { latest ->
         val incoming = latest.optLong("version_code")
         val current = BuildConfig.VERSION_CODE
         Page {
-            Heading("应用更新", "当前版本 ${BuildConfig.VERSION_NAME}")
+            Text("当前版本 ${BuildConfig.VERSION_NAME}", color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant)
             Panel {
                 if (incoming <= current) {
                     Text("当前已是最新版本。")

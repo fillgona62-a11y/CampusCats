@@ -99,12 +99,17 @@ private val CampusLightColors = lightColorScheme(
     onSecondaryContainer = Color(0xFF622B19),
     background = Color(0xFFFFF8EE),
     surface = Color(0xFFFFF8EE),
+    surfaceBright = Color(0xFFFFFCF6),
+    surfaceDim = Color(0xFFEADFCB),
     onBackground = Color(0xFF252D25),
     onSurface = Color(0xFF252D25),
     surfaceVariant = Color(0xFFF0E5D4),
     onSurfaceVariant = Color(0xFF625D51),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
     surfaceContainerLow = Color(0xFFFFFCF6),
     surfaceContainer = Color(0xFFF8EEDE),
+    surfaceContainerHigh = Color(0xFFF3E7D4),
+    surfaceContainerHighest = Color(0xFFEDE0CB),
     outline = Color(0xFF887D6E),
 )
 
@@ -119,13 +124,17 @@ private val CampusDarkColors = darkColorScheme(
     onSecondaryContainer = Color(0xFFFFDBCC),
     background = Color(0xFF161D18),
     surface = Color(0xFF161D18),
+    surfaceBright = Color(0xFF344036),
+    surfaceDim = Color(0xFF111713),
     onBackground = Color(0xFFE3ECE2),
     onSurface = Color(0xFFE3ECE2),
     surfaceVariant = Color(0xFF363F37),
     onSurfaceVariant = Color(0xFFC3CEC1),
+    surfaceContainerLowest = Color(0xFF0F1511),
     surfaceContainerLow = Color(0xFF202922),
     surfaceContainer = Color(0xFF28332B),
-    surfaceContainerHigh = Color(0xFF333F35),
+    surfaceContainerHigh = Color(0xFF313E34),
+    surfaceContainerHighest = Color(0xFF3A493D),
     outline = Color(0xFFA1ACA0),
 )
 
@@ -201,15 +210,23 @@ internal class CampusViewModel(application: Application) : AndroidViewModel(appl
     fun switchSite(value: String) {
         val target = originUrl(value)
         if (target == api.origin) return
-        settings.edit().putString("site", target.toString()).apply()
+        val official = runCatching { originUrl(BuildConfig.CAMPUS_ORIGIN) }.getOrNull()
+        if (target == official) settings.edit().remove("site").apply()
+        else settings.edit().putString("site", target.toString()).apply()
         api = CampusApi(getApplication(), target)
         user = null
         identity++
         refresh()
     }
+
+    val defaultOrigin: String
+        get() = runCatching { originUrl(BuildConfig.CAMPUS_ORIGIN).toString() }.getOrDefault(BuildConfig.CAMPUS_ORIGIN)
+
+    val isOfficialSite: Boolean
+        get() = api.origin == runCatching { originUrl(BuildConfig.CAMPUS_ORIGIN) }.getOrNull()
 }
 
-private data class Tab(val route: String, val label: String, @DrawableRes val icon: Int)
+private data class Tab(val route: String, val label: String, @param:DrawableRes val icon: Int)
 
 private val tabs = listOf(
     Tab("home", "日记", R.drawable.campus_icon_auto_stories),
@@ -248,7 +265,7 @@ private fun CampusApp(vm: CampusViewModel = viewModel()) {
         runCatching { vm.session() }
     }
     LaunchedEffect(vm.api) {
-        if (BuildConfig.APPLICATION_ID != "campus.cats") return@LaunchedEffect
+        if (BuildConfig.APPLICATION_ID != "campus.cats" || !vm.isOfficialSite) return@LaunchedEffect
         val latest = runCatching { vm.api.json("/app/version") }.getOrNull() ?: return@LaunchedEffect
         val incoming = latest.optLong("version_code")
         if (incoming > BuildConfig.VERSION_CODE.toLong() &&
@@ -259,6 +276,7 @@ private fun CampusApp(vm: CampusViewModel = viewModel()) {
     LegacyDraftMigration(vm.drafts, vm.legacyOrigin) { showMessage(it) }
     CapturePermissionIntro()
 
+    val showBottomBar = !keyboardCoversBottom && (current == null || current in tabRoutes)
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -280,7 +298,7 @@ private fun CampusApp(vm: CampusViewModel = viewModel()) {
             )
         },
         bottomBar = {
-            if (!keyboardCoversBottom) {
+            if (showBottomBar) {
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                     tabs.forEach { tab ->
                         NavigationBarItem(
@@ -327,7 +345,7 @@ private fun CampusApp(vm: CampusViewModel = viewModel()) {
             composable("login") { LoginScreen(vm, nav) }
             composable("drafts") { DraftsScreen(vm, nav, showMessage) }
             composable("draft/{id}") { view -> CaptureScreen(vm, nav, view.arguments?.getString("id"), showMessage) }
-            composable("map") { MapScreen() }
+            composable("map") { MapScreen(vm) }
             composable("assistant") { AssistantScreen(vm, nav, showMessage) }
             composable("agent") { AgentSettingsScreen(vm, nav, showMessage) }
             composable("album") { AlbumScreen(vm, nav) }
