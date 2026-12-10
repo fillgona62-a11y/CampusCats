@@ -8,25 +8,25 @@
 
 ## 手机安装
 
-- **Android 8.0 及以上**可安装正式版 0.7.3。0.7.3 起启动时会自动检查版本并弹出更新入口，也可在「我的」手动检查；0.7.2 及更早的正式版可在「我的 → 检查应用更新」直接覆盖安装。联网登录后可投稿，也可以先保存本机草稿。[官网下载正式 APK](https://thickearth.online/downloads/CampusCats-Android.apk) · [GitHub 发布页](https://github.com/fillgona62-a11y/CampusCats/releases) · [正式版本信息](downloads/android-release.json)
+- **Android 正式版 0.7.5**（构建号 21）适用于 Android 8.0 及以上的 ARM64 设备。使用正式版 0.7.4 的用户可在「我的 → 检查应用更新」下载并覆盖安装。联网登录后可投稿，也可以先保存本机草稿。[官网下载正式 APK](https://thickearth.online/downloads/CampusCats-Android.apk) · [GitHub 最新发布](https://github.com/fillgona62-a11y/CampusCats/releases/latest) · [正式版本信息](downloads/android-release.json)
 - **原生 Android 调试版**可与正式版并存。登录 GitHub，打开对应分支最近一次成功的 Android APK 构建，在产物中下载 `CampusCats-Native-Debug`。[云端构建与调试包](https://github.com/fillgona62-a11y/CampusCats/actions/workflows/build-apk.yml)
 - **iPhone / iPad**可用 Safari 打开在线图鉴，点「分享」→「添加到主屏幕」，以后从桌面图标进入。[打开在线图鉴](https://thickearth.online/)
 - **iOS 开发者**可在 Mac 上解压工程，用 Xcode 打开 `CampusCats.xcodeproj`，在「Signing & Capabilities」选择开发团队后运行到真机。[下载 Xcode 工程 ZIP](https://github.com/fillgona62-a11y/CampusCats/raw/main/downloads/CampusCats-iOS-Xcode.zip)
 
 正式版自 0.6.4 起沿用同一签名。应用内更新和覆盖安装会保留本机草稿与登录状态，不需要卸载重装；只有 0.6.3 及更早的旧包因签名不同，才需要先联网提交草稿再卸载安装。
 
-## 0.7.5 安卓瘦身与全维度体验优化（构建候选）
+## 0.7.5 安卓包体与使用体验
 
-Android 客户端（`versionCode=21`）完成包体瘦身与功能、UI、兼容性、性能及安全合规综合优化；正式下载链接继续指向已签名的现网正式版，0.7.5 候选包经 GitHub Actions 原正式证书签名验收后即可通过应用内更新平滑覆盖升级：
+0.7.5 已用原发布证书签名，在 GitHub 和官网同步提供下载。连接官方服务器的用户可通过应用内更新覆盖安装。
 
 - **安装包瘦身（75.46 MB → 45.12 MB，缩减 40.2%）**：原生库收敛为 64 位 `arm64-v8a`（保留 16 KB 页对齐，同时使支持 ARM 转译的 `x86_64` 设备/模拟器可正常加载高德地图），Release 构建开启 R8 代码混淆与资源缩减，裁剪冗余国际语言包与构建元数据，原始 DEX 由 26.53 MB 降至 6.37 MB。
 - **足迹地图与内存优化**：抬高左下角操作区避让高德比例尺并新增「回到琴园」快捷定位与校内参考楼名标注；完善 `TextureMapView` 视图解绑销毁与网络图片按需降采样（`RGB_565`），降低运行内存占用。
 - **校园服务器与账号安全合规**：服务器配置弹窗改为内联错误提示，支持一键清空、「恢复默认服务器」及非官方站点安全提醒，非官方站点下自动停用应用内更新检查；新增《隐私与服务说明》弹窗（覆盖首启引导、注册勾选与「我的」菜单），账号认证页启用 `FLAG_SECURE` 防截屏并隔离登录/注册/找回密码输入状态，补齐 `network_security_config`、自适应桌面图标、Android 预测性返回与无感横竖屏切换。
 - **拍照与草稿交互打磨**：候选校园区域改为紧凑 `FlowRow` 芯片，重新定位时保留用户已手填的区域名称；保存草稿或提交缺少区域/时间时自动滚入视口并高亮内联错误提示；二级详情页自动收起底部导航栏，横屏首页支持双栏头图排版。
 
-## 0.7.4 构建候选
+## 0.7.4 地图兼容性与部署改进
 
-Android 更新了高德 SDK，构建时检查 64 位原生库与 APK 的 16 KB 对齐。界面随系统切换深色模式，安装包只包含实际使用的图标。不支持高德原生地图的设备会显示功能提示，拍照、手填地点和本机草稿仍可使用。0.7.4 需完成原证书签名和真机验收后再发布，当前可下载正式版为 0.7.3。
+Android 更新了高德 SDK，构建时检查 64 位原生库与 APK 的 16 KB 对齐。界面随系统切换深色模式，安装包只包含实际使用的图标。不支持高德原生地图的设备会显示功能提示，拍照、手填地点和本机草稿仍可使用。
 
 网页提高了导航和登录按钮的触控范围，修正首页与日记切换时的焦点、转场层级和配色。部署模板统一 HTTPS 响应头，修正下载文件类型和静态资源缓存协商，并开启 HTTP/2。配置随站点部署后生效。iOS Xcode 工程与下载 ZIP 的版本同步到 0.7.4，仍通过 Safari 容器使用在线功能。
 
